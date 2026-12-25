@@ -1,7 +1,7 @@
 import tmi from 'tmi.js';
 import {
   ircOAuthPassword,
-  resolveTwitchChatTokenCandidates,
+  resolveChatSenders,
   sendHelixChatMessage,
   type TwitchChatTokenCandidate,
 } from '@/lib/twitch';
@@ -31,21 +31,6 @@ function chatState(): TwitchChatClientState {
 
 function stripChannelPrefix(channel: string) {
   return channel.trim().replace(/^#/, '').toLowerCase();
-}
-
-function configuredBotUsername() {
-  return process.env.TWITCH_BOT_USERNAME?.trim().toLowerCase()
-    || process.env.TWITCH_BOT_LOGIN?.trim().toLowerCase()
-    || '';
-}
-
-function usernameMismatch(candidate: TwitchChatTokenCandidate) {
-  const configured = configuredBotUsername();
-  return Boolean(
-    configured
-    && candidate.source === 'TWITCH_BOT_OAUTH_TOKEN'
-    && configured !== candidate.login,
-  );
 }
 
 async function resetClient() {
@@ -122,7 +107,7 @@ export async function sendTwitchChatMessage(message: string): Promise<{ login: s
   const text = message.trim();
   if (!text) throw new Error('message required');
 
-  const candidates = await resolveTwitchChatTokenCandidates();
+  const candidates = await resolveChatSenders();
   if (!candidates.length) {
     throw new Error('Set TWITCH_BOT_OAUTH_TOKEN (or TWITCH_OAUTH_TOKEN) and NEXT_PUBLIC_TWITCH_CHANNEL.');
   }
@@ -130,12 +115,6 @@ export async function sendTwitchChatMessage(message: string): Promise<{ login: s
   const errors: string[] = [];
 
   for (const candidate of candidates) {
-    if (usernameMismatch(candidate)) {
-      errors.push(
-        `TWITCH_BOT_USERNAME (${configuredBotUsername()}) does not match token login (${candidate.login})`,
-      );
-      continue;
-    }
     if (!candidate.scopes.includes('user:write:chat')) continue;
     try {
       await sendHelixChatMessage(text, candidate);
@@ -146,7 +125,6 @@ export async function sendTwitchChatMessage(message: string): Promise<{ login: s
   }
 
   for (const candidate of candidates) {
-    if (usernameMismatch(candidate)) continue;
     if (!(candidate.scopes.includes('chat:edit') || candidate.scopes.includes('chat:write'))) continue;
     try {
       await sendIrcChatMessage(text, candidate);

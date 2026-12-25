@@ -135,7 +135,7 @@ TWITCH_BOT_OAUTH_TOKEN=<User Access Token>
 TWITCH_BOT_USERNAME=elroybot
 ```
 
-`TWITCH_BOT_USERNAME` is optional: the bot's login name in lowercase. Elroy checks that the bot token belongs to that account. If the bot token fails, the chat sender can still fall back to the broadcaster token. Save the refresh token somewhere private; see "Token expiry" below.
+`TWITCH_BOT_USERNAME` is optional. Set it to the bot's lowercase login to restrict regular chat replies to that account. Save the refresh token somewhere private; see "Token expiry" below.
 
 ---
 

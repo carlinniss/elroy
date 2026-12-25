@@ -148,6 +148,16 @@ export async function resolveTwitchChatTokenCandidates(): Promise<TwitchChatToke
   return candidates;
 }
 
+export function configuredChatLogin() {
+  return (process.env.TWITCH_BOT_USERNAME?.trim() || process.env.TWITCH_BOT_LOGIN?.trim() || '').toLowerCase();
+}
+
+export async function resolveChatSenders() {
+  const login = configuredChatLogin();
+  const candidates = await resolveTwitchChatTokenCandidates();
+  return candidates.filter((candidate) => !login || candidate.login.toLowerCase() === login);
+}
+
 export async function sendHelixChatMessage(message: string, candidate: TwitchChatTokenCandidate) {
   const broadcasterLogin = getBroadcasterLogin();
   if (!broadcasterLogin) {
@@ -216,12 +226,12 @@ export async function inspectTwitchChatSend(): Promise<TwitchChatSendStatus> {
     };
   }
 
-  const candidates = await resolveTwitchChatTokenCandidates();
+  const candidates = await resolveChatSenders();
   if (!candidates.length) {
     return {
       ...empty,
       ok: false,
-      error: 'Twitch token is invalid or expired.',
+      error: 'No valid Twitch token for the configured chat sender.',
       hint: 'Regenerate the bot token and redeploy Vercel.',
     };
   }

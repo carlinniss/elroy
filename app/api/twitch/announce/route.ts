@@ -1,4 +1,6 @@
 import { isControlAuthorized } from '@/lib/control-auth';
+import { configuredChatLogin } from '@/lib/twitch';
+import { sendTwitchChatMessage } from '@/lib/twitch-chat';
 import { getModTwitchCredentials, sendChatAnnouncement } from '@/lib/twitch-mod';
 
 export const dynamic = 'force-dynamic';
@@ -18,8 +20,13 @@ export async function POST(request: Request) {
       return Response.json({ error: 'message required' }, { status: 400 });
     }
 
-    await sendChatAnnouncement(message, body.color ?? 'primary');
     const creds = await getModTwitchCredentials();
+    const login = configuredChatLogin();
+    if (login && creds?.moderatorLogin.toLowerCase() !== login) {
+      const sender = await sendTwitchChatMessage(message);
+      return Response.json({ ok: true, sender_login: sender.login });
+    }
+    await sendChatAnnouncement(message, body.color ?? 'primary');
     return Response.json({ ok: true, sender_login: creds?.moderatorLogin ?? null });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Announcement failed';
