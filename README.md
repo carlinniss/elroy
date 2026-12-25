@@ -189,6 +189,14 @@ While Spotify is playing on the stream computer, the broadcaster can type `!sr p
 
 ### Monthly ranks and daily bounty
 
+Use `!elroygoal` to see the crew’s progress. The first chat appearance, each round with an explicit trivia guess, each requested song played and each completed casino round earn one point each, capped at four per viewer. At 12 points, new trivia rounds pay double for the rest of this stream.
+
+`!elroyweekly` shows the rotating challenge and your progress. It changes on Monday in the channel timezone. Earned titles stay in `!elroyrecords titles`. Check `!elroyhall` for lifetime honors. Use `!elroyrival @viewer` to compare shared rounds. A trivia winner beats each other player who used `!answer`. Casino rounds compare net chips after adding up all bets for each player.
+
+During live playback, vote with `!sucks` or `!keep`. Three distinct skip votes and at least two-thirds support advance Spotify. The latest vote per viewer counts. This includes host selections. Use `!sr hold` to pause voting and handoffs, then `!sr resume` to restore them. Voting closes in the final six seconds of a song.
+
+Optional remarks, welcomes and reminders share a four-minute gap and pause during active games. Elroy uses the existing greeting or an entrance card for occasional highlights from a returning viewer’s previous visit.
+
 Type `!elroystats` for your Twitch follow date and monthly scores. The host and mods can use `!elroyspotlight @viewer` to share them in chat and on screen for 12 seconds. Entrances and milestones share a limit of two automatic chat shoutouts per viewer per channel day with at least 7½ minutes between shoutouts across the channel. Additional arrivals can get a silent card every two minutes.
 
 `!elroyrecords` shows attendance, streaks, songs played, games and support. Add `titles` to see your earned titles. One message during a live stream counts as attendance. Early arrivals are in the first ten minutes. Night Owl credits the final ten minutes of broadcasts lasting at least twenty minutes. The first recorded chat date starts with this release. Elroy awards Viewer of the Stream for participation across categories and displays the previous month’s winners on the next month’s first live stream.

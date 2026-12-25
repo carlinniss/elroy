@@ -1,5 +1,5 @@
 import { updateBounty } from '@/lib/elroy-bounty';
-import { recordActivity } from '@/lib/recognition';
+import { recordActivity, recordTriviaMatch } from '@/lib/recognition';
 import type { TriviaCategory } from '@/lib/cannabis-trivia';
 import { isControlAuthorized } from '@/lib/control-auth';
 import { incrementTriviaWin } from '@/lib/trivia-scores';
@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json() as { username?: string; category?: TriviaCategory; points?: number; round?: string };
+    const body = await request.json() as { username?: string; category?: TriviaCategory; points?: number; round?: string; guesses?: string[] };
     const username = body.username?.trim();
     const category = body.category;
     const points = Math.max(1, Math.floor(Number(body.points) || 1));
@@ -27,6 +27,7 @@ export async function POST(request: Request) {
       : null;
     if (body.round && /^\d{10,16}$/.test(body.round)) {
       await recordActivity(username, { type: 'win', music: category === 'music90s', closer: Boolean(bounty) }, body.round);
+      await recordTriviaMatch(body.round, username.toLowerCase(), body.guesses);
     }
     return Response.json({ ok: true, username, category, points, score, bounty });
   } catch (error) {

@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { allowOptionalPost, groupGameLines } from '@/lib/chat-pacing';
+import { attend, challengeAt, crewGoal, hallOfFame, recordActivity, recordBook, recordCasinoRound, recordTriviaMatch, syncShow, weeklyProgress } from '@/lib/recognition';
+import { rivalry } from '@/lib/rivalries';
+import { handleSongRequestAction, songRequestStatus } from '@/lib/song-requests';
+import { fetchSpotifyNowPlaying, spotifyUserFetch } from '@/lib/spotify';
+
+vi.mock('@/lib/spotify', () => ({ fetchSpotifyNowPlaying: vi.fn(), spotifyUserFetch: vi.fn() }));
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+describe('crew features', () => {
+  it('caps contributions, rotates weekly goals, remembers honors and recaps the previous stream', async () => {
+    vi.useFakeTimers();
+    let start = Date.parse('2026-05-04T17:00:00Z');
+    while (challengeAt(start).key !== 'answers') start += 7 * 86400000;
+    vi.setSystemTime(start);
+    await syncShow(true, start, false);
+    for (const name of ['tango', 'june', 'lou']) {
+      await attend(name, false, false);
+      for (let i = 0; i < 5; i++) await recordActivity(name, { type: 'answer', correct: false }, 'guess' + i);
+      if (name === 'tango') expect((await crewGoal()).points).toBe(4);
+    }
+    expect((await crewGoal()).unlocked).toBe(true);
+    expect(await weeklyProgress('tango')).toContain('Earned Quick Draw');
+    for (let i = 0; i < 25; i++) await recordActivity('tango', { type: 'win', music: true, closer: false }, 'win' + i);
+    expect(await hallOfFame(1)).toContain('@tango');
+    await syncShow(false, 0, false);
+    vi.advanceTimersByTime(7 * 86400000);
+    await syncShow(true, Date.now(), false);
+    expect((await crewGoal()).unlocked).toBe(false);
+    expect((await attend('tango', false, false))?.detail).toContain('Last time you won 25 trivia rounds');
+    expect(await weeklyProgress('tango')).toContain('0/3');
+    expect(await recordBook('tango', true)).toContain('Quick Draw');
+    expect(await hallOfFame(1)).toContain('25 trivia wins');
+  });
+
+  it('counts only shared rounds, with mirrored records, deduplication and net results', async () => {
+    await recordTriviaMatch('123', 'tango', ['june', 'tango', 'june', 'lou']);
+    await recordTriviaMatch('123', 'tango', ['june']);
+    const bets = [{ login: 'june', profit: 50 }, { login: 'tango', profit: 80 }, { login: 'tango', profit: -40 }];
+    await recordCasinoRound('test-round', bets);
+    await recordCasinoRound('test-round', bets);
+    expect(await rivalry('june', '@tango')).toContain('Trivia 0W 1L • Casino 1W 0L');
+    expect(await rivalry('tango', 'june')).toContain('Trivia 1W 0L • Casino 0W 1L');
+    expect(await rivalry('lou', 'june')).toContain('No shared results');
+  });
+
+  it('suppresses optional posts in quiet chat, active games and back-to-back announcements', () => {
+    const now = Date.now();
+    const pace = { messages: 0, lastViewer: now, lastOptional: 0 };
+    expect(allowOptionalPost(pace, now, 0, false)).toBe(false);
+    pace.messages = 4;
+    expect(allowOptionalPost(pace, now, 0, true)).toBe(false);
+    expect(allowOptionalPost(pace, now, now - 1000, false)).toBe(false);
+    expect(allowOptionalPost(pace, now, 0, false)).toBe(true);
+    pace.messages = 10;
+    expect(allowOptionalPost(pace, now + 239999, 0, false, true)).toBe(false);
+    expect(allowOptionalPost(pace, now + 240000, 0, false)).toBe(true);
+    expect(groupGameLines(['round', 'win', 'x'.repeat(460)])).toEqual(['round • win', 'x'.repeat(460)]);
+  });
+
+  it('counts one changeable vote per viewer and skips once only after a fresh playback check', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('NEXT_PUBLIC_TWITCH_CHANNEL', 'host');
+    const now = Date.now();
+    const snapshot = { connected: true, playing: true, deviceId: 'studio', track: {
+      name: 'Song', id: 'one', artists: ['Artist'], album: '', releaseYear: null, trackUrl: null, durationMs: 210000, progressMs: 30000, isPlaying: true,
+    } };
+    const playing = vi.mocked(fetchSpotifyNowPlaying);
+    playing.mockResolvedValue(snapshot);
+    const next = vi.mocked(spotifyUserFetch);
+    next.mockResolvedValue(new Response(null, { status: 204 }));
+    const vote = (username: string, choice: 'sucks' | 'keep' = 'sucks') => handleSongRequestAction({
+      action: 'vote', username, choice, trackId: 'one', deviceId: 'studio', startedAt: now - 30000,
+    });
+    await syncShow(false, 0, false);
+    expect((await vote('a')).ok).toBe(false);
+    await syncShow(true, now, false);
+    await handleSongRequestAction({ action: 'hold', username: 'host' });
+    expect((await vote('a')).ok).toBe(false);
+    await handleSongRequestAction({ action: 'resume', username: 'host' });
+    await vote('a');
+    await vote('a');
+    await vote('b');
+    await vote('c', 'keep');
+    await vote('d', 'keep');
+    await vote('e');
+    expect((await songRequestStatus(snapshot)).votes).toEqual({ skip: 3, keep: 2 });
+    expect(next).not.toHaveBeenCalled();
+    playing.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, track: { ...snapshot.track, id: 'two' } });
+    expect((await vote('c')).ok).toBe(false);
+    expect(next).not.toHaveBeenCalled();
+    await Promise.all([vote('f'), vote('g'), vote('h')]);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledWith('/me/player/next?device_id=studio', { method: 'POST' });
+  });
+});

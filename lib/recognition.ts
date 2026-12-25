@@ -2,6 +2,7 @@ import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import { transcriptDate } from '@/lib/transcript';
 import { isOffensiveUsername } from '@/lib/offensive-username';
 import { getBroadcasterLogin } from '@/lib/twitch';
+import { recordMatch } from '@/lib/rivalries';
 
 const prefix = 'elroy:recognition:';
 const showKey = prefix + 'show';
@@ -15,6 +16,9 @@ type Totals = Partial<Record<'visits' | 'early' | 'first' | 'late' | 'songs' | '
   | 'viewer' | 'lastChat' | 'longest' | 'og', number>>;
 type Profile = {
   all: Totals; month: string; monthly: Totals; show: number; session: Totals;
+  previousVisit?: Totals;
+  weekly?: { start: string; totals: Totals };
+  badges?: string[];
   firstChat?: number; lastVisit?: number; streak?: number;
   giftPair?: { at: number; unmatched: number };
 };
@@ -47,6 +51,11 @@ async function currentShow(): Promise<Show | null> {
   return raw ? JSON.parse(raw) : null;
 }
 
+export async function activeShowStart() {
+  const show = await currentShow();
+  return show && !show.ended && Date.now() - show.seen < 60_000 ? show.start : null;
+}
+
 async function rows(key: string): Promise<Array<[string, Totals]>> {
   const values = hasRedisStorage() ? await redisCommand(['HVALS', key])
     : [...memory].filter(([k]) => k.startsWith(key + '/')).map(([, value]) => value);
@@ -56,6 +65,51 @@ async function rows(key: string): Promise<Array<[string, Totals]>> {
 const sessionKey = (start: number) => prefix + 'session:' + start;
 const monthlyKey = (month: string) => prefix + 'month:' + month;
 const monthOf = (at: number) => transcriptDate(new Date(at)).slice(0, 7);
+
+const challenges = [
+  { key: 'answers', target: 5, task: 'Use !answer in 5 trivia rounds', title: 'Quick Draw' },
+  { key: 'songs', target: 3, task: 'Get 3 of your !sr requests played', title: 'Guest Selector' },
+  { key: 'visits', target: 2, task: 'Chat in 2 different streams', title: 'Crew Regular' },
+  { key: 'casino', target: 5, task: 'Finish 5 casino rounds', title: 'Table Captain' },
+] as const;
+
+export function challengeAt(now: number) {
+  const monday = new Date(transcriptDate(new Date(now)));
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const week = Math.floor(monday.getTime() / 604800000);
+  return { start: monday.toISOString().slice(0, 10), ...challenges[week % challenges.length] };
+}
+
+async function profileFor(login: string): Promise<Profile | null> {
+  const raw = await read(profiles, login);
+  return raw ? JSON.parse(raw) : null;
+}
+
+export async function weeklyProgress(login: string) {
+  const challenge = challengeAt(Date.now());
+  const profile = await profileFor(login);
+  const count = profile?.weekly?.start === challenge.start ? profile.weekly.totals[challenge.key] ?? 0 : 0;
+  const result = count >= challenge.target ? 'Earned ' + challenge.title + '!' : count + '/' + challenge.target + ' toward ' + challenge.title;
+  return challenge.task + ' • ' + result + ' • New challenge Monday.';
+}
+
+export type CrewGoal = { points: number; unlocked: boolean; detail: string };
+export async function crewGoal(): Promise<CrewGoal> {
+  const show = await currentShow();
+  if (!show || show.ended || Date.now() - show.seen >= 120_000) {
+    return { points: 0, unlocked: false, detail: 'The crew goal opens when the stream goes live.' };
+  }
+  const participants = await rows(sessionKey(show.start));
+  let points = 0;
+  for (const [, stats] of participants) {
+    // A single person can contribute up to four points. More chat messages never help.
+    points += Math.min(4, (stats.visits ?? 0) + (stats.answers ?? 0) + (stats.songs ?? 0) + (stats.casino ?? 0));
+  }
+  const unlocked = points >= 12;
+  const detail = unlocked ? 'Double trivia points unlocked for the rest of this stream! Type !trivia to play.'
+    : points + '/12 for double trivia points! Earn 1 for joining chat, each !answer round, song played or casino round. Max 4 per viewer.';
+  return { points, unlocked, detail };
+}
 
 function add(stats: Totals, key: keyof Totals, amount = 1) {
   stats[key] = (stats[key] ?? 0) + amount;
@@ -130,13 +184,22 @@ function validViewer(login: string) {
 
 async function update(login: string, event: Activity, id: string, show: Show | null, now: number) {
   const month = monthOf(now);
+  const challenge = challengeAt(now);
   const dedupe = id ? prefix + 'event:' + login + ':' + event.type + ':' + id : '';
   for (let attempt = 0; attempt < 8; attempt++) {
     const raw = await read(profiles, login);
     const p: Profile = raw ? JSON.parse(raw) : { all: {}, month, monthly: {}, show: 0, session: {} };
     if (p.month !== month) { p.month = month; p.monthly = {}; }
-    if (show && p.show !== show.start) { p.show = show.start; p.session = {}; }
+    if (show && p.show !== show.start) {
+      if (p.session.visits) p.previousVisit = p.session;
+      p.show = show.start;
+      p.session = {};
+    }
     const totals = show ? [p.all, p.monthly, p.session] : [p.all, p.monthly];
+    if (show) {
+      if (p.weekly?.start !== challenge.start) p.weekly = { start: challenge.start, totals: {} };
+      totals.push(p.weekly.totals);
+    }
     const arrival = event.type === 'chat' && show && !p.session.visits;
     const previousChat = p.all.lastChat;
     if (arrival) {
@@ -152,6 +215,9 @@ async function update(login: string, event: Activity, id: string, show: Show | n
     }
     const gifts = unpairedGifts(p, event, now);
     for (const stats of totals) apply(stats, event, now, gifts);
+    if (show && (p.weekly?.totals[challenge.key] ?? 0) >= challenge.target && !p.badges?.includes(challenge.title)) {
+      p.badges = [...(p.badges ?? []), challenge.title];
+    }
     const monthly = JSON.stringify([login, p.monthly]);
     const session = show ? JSON.stringify([login, p.session]) : '';
     if (hasRedisStorage()) {
@@ -189,8 +255,21 @@ export async function recordActivity(username: string, event: Activity, id: stri
 
 export async function recordCasinoRound(round: string, bets: { login: string; profit: number }[]) {
   const totals = new Map<string, number>();
-  for (const bet of bets) totals.set(bet.login, (totals.get(bet.login) ?? 0) + bet.profit);
+  for (const bet of bets) {
+    if (validViewer(bet.login)) totals.set(bet.login, (totals.get(bet.login) ?? 0) + bet.profit);
+  }
   await Promise.all(Array.from(totals, ([login, profit]) => recordActivity(login, { type: 'casino', profit }, round)));
+  await recordMatch('casino', round, totals).catch(() => console.warn('Casino rivalry update failed'));
+}
+
+export async function recordTriviaMatch(round: string, winner: string, guesses: unknown) {
+  if (!Array.isArray(guesses) || !validViewer(winner)) return;
+  const scores = new Map<string, number>();
+  for (const name of guesses) {
+    if (typeof name === 'string' && validViewer(name)) scores.set(name, 0);
+  }
+  scores.set(winner, 1);
+  await recordMatch('trivia', round, scores).catch(() => console.warn('Trivia rivalry update failed'));
 }
 
 type Category = { title: string; key: keyof Totals | 'accuracy'; threshold: number; label: string };
@@ -225,6 +304,47 @@ function earned(stats: Totals) {
   return categories.filter(c => value(stats, c.key) >= c.threshold);
 }
 
+// Lifetime counters only increase, so an induction survives season and weekly resets.
+function honors(stats: Totals) {
+  const titles: string[] = [];
+  if ((stats.visits ?? 0) >= 50) titles.push('50 streams');
+  if ((stats.wins ?? 0) >= 25) titles.push('25 trivia wins');
+  if ((stats.songs ?? 0) >= 50) titles.push('50 requests played');
+  if ((stats.closers ?? 0) >= 5) titles.push('5 bounties closed');
+  if ((stats.viewer ?? 0) >= 5) titles.push('5 Viewer of the Stream awards');
+  return titles;
+}
+
+export async function hallOfFame(page: number) {
+  const entries = hasRedisStorage() ? await redisCommand(['HGETALL', profiles])
+    : [...memory].filter(([key]) => key.startsWith(profiles + '/')).flatMap(([key, value]) => [key.slice(profiles.length + 1), value]);
+  const members: string[] = [];
+  if (Array.isArray(entries)) {
+    for (let i = 0; i < entries.length; i += 2) {
+      const name = String(entries[i]);
+      const distinctions = honors(JSON.parse(String(entries[i + 1])).all);
+      if (distinctions.length && validViewer(name)) members.push('@' + name + ' • ' + distinctions.join(', '));
+    }
+  }
+  if (!members.length) return 'Hall of Fame • Earn a permanent spot with 50 streams, 25 trivia wins, 50 requests played, 5 bounty finishes or 5 Viewer of the Stream awards.';
+  const pages = Math.ceil(members.length / 2);
+  const index = Number.isInteger(page) && page >= 1 && page <= pages ? page : 1;
+  const more = index < pages ? ' • Next: !elroyhall ' + (index + 1) : '';
+  return 'Hall of Fame ' + index + '/' + pages + ' • ' + members.sort().slice(index * 2 - 2, index * 2).join(' | ') + more;
+}
+
+function recap(stats?: Totals) {
+  if (!stats) return '';
+  const highlights: string[] = [];
+  if (stats.closers) highlights.push('closed a crew bounty');
+  if (stats.wins) highlights.push('won ' + stats.wins + ' trivia round' + (stats.wins === 1 ? '' : 's'));
+  if (stats.songs) highlights.push('got ' + stats.songs + ' request' + (stats.songs === 1 ? '' : 's') + ' played');
+  if (stats.bigWin) highlights.push('won ' + stats.bigWin + ' chips in one round');
+  if (stats.first) highlights.push('were first in chat');
+  if (stats.early) highlights.push('joined in the first ten minutes');
+  return highlights.length ? 'Last time you ' + highlights.slice(0, 2).join(' and ') + '!' : '';
+}
+
 function entrance(username: string, p: Profile, event: Extract<Activity, { type: 'chat' }>, now: number, last?: number) {
   const visits = p.all.visits ?? 1;
   const streak = p.streak ?? 1;
@@ -232,6 +352,7 @@ function entrance(username: string, p: Profile, event: Extract<Activity, { type:
   const today = transcriptDate(new Date(now));
   const years = Number(today.slice(0, 4)) - Number(firstDay.slice(0, 4));
   const titles = earned(p.all);
+  const lastTime = recap(p.previousVisit);
   const title = titles.length ? titles[(visits - 1) % titles.length] : undefined;
   const facts = [
     ...titles.filter(c => c.key !== 'og').map(c => describe(p.all, c)),
@@ -243,10 +364,11 @@ function entrance(username: string, p: Profile, event: Extract<Activity, { type:
   else if (years > 0 && today.slice(5) === firstDay.slice(5)) detail = years + (years === 1 ? ' year' : ' years') + ' since your first recorded chat!';
   else if (last && now - last >= 14 * 86_400_000) detail = 'Welcome back! Good to see you in chat again.';
   else if ([5, 10, 25, 50, 75].includes(visits) || visits % 100 === 0) detail = 'That makes ' + visits + ' streams together!';
+  else if (lastTime && visits % 2 === 0) detail = 'Welcome back! ' + lastTime;
   else if (event.first) detail = 'First one in chat this stream!';
   else if (facts.length) detail = 'Welcome back! ' + facts[(visits - 1) % facts.length] + '.';
   else if (title) detail = 'A year or more following the channel. Appreciate you!';
-  if (detail) return { username, title: title?.title ?? 'Welcome', detail };
+  if (detail) return { username, title: p.badges?.length && visits % 2 === 0 ? p.badges.at(-1)! : title?.title ?? 'Welcome', detail };
 }
 
 export async function recordBook(login: string, titlesOnly = false) {
@@ -254,7 +376,8 @@ export async function recordBook(login: string, titlesOnly = false) {
   if (!raw) return 'Your record book starts when you join chat during a live stream.';
   const p = JSON.parse(raw) as Profile;
   const stats = p.all;
-  const titles = earned(stats).map(c => c.title);
+  const titles = [...earned(stats).map(c => c.title), ...(p.badges ?? [])];
+  if (honors(stats).length) titles.push('Hall of Fame');
   if (titlesOnly) return titles.length ? 'Titles: ' + titles.join(' · ') : 'No titles yet. Join 3 streams in a row to earn On a Roll.';
   const show = await currentShow();
   const streak = show && p.lastVisit !== show.start && (show.ended || p.lastVisit !== show.previous) ? 0 : p.streak ?? 0;

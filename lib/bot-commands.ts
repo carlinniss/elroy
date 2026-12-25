@@ -7,6 +7,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
 export type BotCommandId =
   | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'spotlight'
   | 'trivia' | 'leaderboard' | 'answer' | 'records'
+  | 'hall' | 'goal' | 'weekly' | 'rival' | 'sucks' | 'keep'
   | 'chips' | 'bjtop' | 'loan' | 'debt' | 'give' | 'season'
   | 'bj' | 'bet' | 'hit' | 'stand' | 'double' | 'table' | 'dare' | 'bjstop'
   | 'roulette' | 'rbet' | 'rtable' | 'rstop'
@@ -48,6 +49,10 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
       { id: 'ranks', command: '!elroyranks', description: 'See the monthly top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
       { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points.' },
       { id: 'records', command: '!elroyrecords', description: 'Your attendance streak, music, games and personal bests. Add titles to see the titles you’ve earned.', example: '!elroyrecords titles' },
+      { id: 'goal', command: '!elroygoal', description: 'Earn 12 crew points together to unlock double trivia points for the rest of the stream. Each viewer can earn four.' },
+      { id: 'weekly', command: '!elroyweekly', description: 'See your progress toward this week’s exclusive title. The challenge changes every Monday.' },
+      { id: 'rival', command: '!elroyrival', description: 'See your head-to-head trivia and casino results against a viewer.', example: '!elroyrival @viewer' },
+      { id: 'hall', command: '!elroyhall', description: 'See permanent Hall of Fame honors. Add a page number for more inductees.' },
       { id: 'spotlight', command: '!elroyspotlight', audience: 'mod', description: 'Celebrate a viewer in chat and on screen.', example: '!elroyspotlight @viewer' },
       { id: 'bounty', command: '!elroybounty', description: 'Start or check the daily team trivia challenge while live. Five wins from at least three players in 45 minutes earns each contributor 100 OG chips.' },
       {
@@ -198,6 +203,8 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         example: '!sr Nuthin but a G Thang · !sr https://open.spotify.com/track/…',
       },
       { id: 'queue', command: '!queue', aliases: ['!songlist', '!sq'], description: 'See what\'s up next (🔒 = already sent to Spotify).' },
+      { id: 'sucks', command: '!sucks', description: 'Vote to skip the current track while live. Three skip votes and at least two-thirds support advances Spotify. The host can pause votes with !sr hold.' },
+      { id: 'keep', command: '!keep', description: 'Vote to keep the current track. Your latest vote counts once per song.' },
       { id: 'wrongsong', command: '!wrongsong', description: 'Take back your most recent request.' },
       { id: 'srremove', command: '!srremove', description: 'Remove a request by its number in !queue, or all of a viewer\'s requests.', audience: 'mod', example: '!srremove 2 · !srremove @someone' },
       { id: 'skip', command: '!skip', aliases: ['!skipsong'], description: 'Skip the song that\'s playing.', audience: 'mod' },
@@ -278,7 +285,8 @@ const CHAT_HELP_TEASERS = [
   'Your turn to deal. Type !bj to open blackjack or grab a seat, then !bet 50 when betting opens. On your turn, type !hit for a card or !stand to hold.',
   'Who’s been holding down chat this month? Type !elroyranks for chat points, !elroyranks regulars for days chatting, or !elroyranks trivia for trivia points.',
   'Got a music head in the room? Type !trivia music90s to start a round. Type !answer followed by your guess. First correct answer takes the points.',
-  'Check your streak and personal bests with !elroyrecords. Type !elroyrecords titles to see what you’ve earned.',
+  'Check !elroyweekly to earn a title. Type !elroyrecords for personal bests or !elroyhall to see the Hall of Fame.',
+  'Unlock double trivia points together! Check !elroygoal for progress or !elroyrival @viewer to see your shared game results.',
   'Anyone can open roulette. Type !roulette, then !rbet red 50 to put 50 play-money chips on red. Type !chips to see your stack.',
   'Feeling lucky? Type !pick3 to open a draw, then !p3bet straight 420 10 to play 420 in that exact order for 10 chips. For four digits, try !pick4 and !p4bet straight 1234 10.',
   'How long have you been with the crew? Type !elroystats to see your follow date, days in chat and monthly points.',

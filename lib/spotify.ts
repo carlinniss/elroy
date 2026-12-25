@@ -291,9 +291,9 @@ export async function disconnectSpotify() {
 let nowPlayingCache: { at: number; value: Promise<SpotifyNowPlayingSnapshot> } | null = null;
 
 /** Cached for 3s so the overlay poll and the server tick share one Spotify call. */
-export function fetchSpotifyNowPlaying(): Promise<SpotifyNowPlayingSnapshot> {
+export function fetchSpotifyNowPlaying(fresh = false): Promise<SpotifyNowPlayingSnapshot> {
   const now = Date.now();
-  if (nowPlayingCache && now - nowPlayingCache.at < 3_000) return nowPlayingCache.value;
+  if (!fresh && nowPlayingCache && now - nowPlayingCache.at < 3_000) return nowPlayingCache.value;
   const value = fetchSpotifyNowPlayingFresh();
   nowPlayingCache = { at: now, value };
   value.catch(() => { nowPlayingCache = null; });

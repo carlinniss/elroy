@@ -11,7 +11,7 @@ import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import { fetchSpotifyNowPlaying, spotifyUserFetch, type SpotifyNowPlayingSnapshot } from '@/lib/spotify';
 import { getFollowInfo } from '@/lib/twitch-mod';
 import { SONG_REQUEST_INVITE } from '@/lib/bot-commands';
-import { recordActivity } from '@/lib/recognition';
+import { activeShowStart, recordActivity } from '@/lib/recognition';
 
 const STATE_KEY = 'elroy:sr:state';
 export const MAX_QUEUE = 20;
@@ -51,6 +51,7 @@ export type SongRequest = {
 };
 
 export type SongRequestState = {
+  vote?: SongVote;
   enabled: boolean;
   held?: boolean;
   pinnedDevice?: string;
@@ -77,6 +78,7 @@ export type SongRequestState = {
 };
 
 export type SongRequestAction =
+  | { action: 'vote'; username: string; choice: 'sucks' | 'keep'; trackId: string; deviceId: string; startedAt: number }
   | { action: 'request'; username: string; displayName?: string; role: RequesterRole; query: string }
   | { action: 'pin'; username: string }
   | { action: 'unpin'; username: string }
@@ -90,7 +92,12 @@ export type SongRequestAction =
   | { action: 'clear'; username: string; isMod: boolean }
   | { action: 'toggle'; username: string; isMod: boolean; enabled: boolean };
 
-export type SongRequestResult = { ok: boolean; messages: string[] };
+export type VoteCount = { skip: number; keep: number };
+type SongVote = {
+  show: number; trackId: string; deviceId: string; startedAt: number;
+  choices: Record<string, 'sucks' | 'keep'>; closed?: boolean;
+};
+export type SongRequestResult = { ok: boolean; messages: string[]; votes?: VoteCount };
 
 // ── state ────────────────────────────────────────────────────────────────────
 const globalStore = globalThis as typeof globalThis & { __elroySongRequests?: SongRequestState; __elroyQueueWork?: Promise<void> };
@@ -405,6 +412,7 @@ async function openingMessage(state: SongRequestState, fallback: string) {
 async function applySongRequestAction(req: SongRequestAction): Promise<SongRequestResult> {
   const login = req.username.trim().toLowerCase();
   const state = await loadState();
+  if (req.action === 'vote') return castVote(state, req, login);
 
   if (req.action === 'pin' || req.action === 'unpin' || req.action === 'hold' || req.action === 'resume' || req.action === 'replay') {
     const host = (process.env.NEXT_PUBLIC_TWITCH_CHANNEL || '').trim().replace(/^#/, '').toLowerCase();
@@ -431,6 +439,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
       message = 'Back at the front of Elroy’s line: ' + missed.name + (state.held ? '. Handoffs are still on hold.' : '.');
     } else {
       state.held = req.action === 'hold';
+      if (state.held) delete state.vote;
       message = state.held ? 'Song handoffs paused. Elroy will hold pending requests until !sr resume.' : 'Song handoffs resumed.';
       if (state.held && state.pushed) message += ' Already sent to Spotify: ' + state.pushed.name + '.';
     }
@@ -470,6 +479,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
       return { ok: false, messages: ['Skip held: the stream device is not active.'] };
     }
     state.lastSkipAt = Date.now();
+    delete state.vote;
     await saveState(state);
     const res = await spotifyUserFetch('/me/player/next' + (state.pinnedDevice ? '?device_id=' + encodeURIComponent(state.pinnedDevice) : ''), { method: 'POST' });
     if (!res) return { ok: false, messages: [`@${req.username} Spotify isn't connected.`] };
@@ -587,9 +597,61 @@ export function requestAvailability(state: SongRequestState, snapshot: SpotifyNo
   return 'open';
 }
 
+function ballotOpen(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
+  const track = snapshot.track;
+  return !state.held && snapshot.connected && snapshot.playing && snapshot.deviceId
+    && (!state.pinnedDevice || state.pinnedDevice === snapshot.deviceId)
+    && track?.id && track.progressMs != null && track.durationMs - track.progressMs > 6000
+    && Date.now() - (state.lastSkipAt ?? 0) >= SKIP_DEBOUNCE_MS;
+}
+
+function samePlay(vote: Pick<SongVote, 'trackId' | 'deviceId' | 'startedAt'>, snapshot: SpotifyNowPlayingSnapshot) {
+  return snapshot.track?.id === vote.trackId && snapshot.deviceId === vote.deviceId
+    && Math.abs(Date.now() - (snapshot.track.progressMs ?? 0) - vote.startedAt) < 10_000;
+}
+
+function tally(vote?: SongVote): VoteCount {
+  const choices = Object.values(vote?.choices ?? {});
+  const skip = choices.filter(choice => choice === 'sucks').length;
+  return { skip, keep: choices.length - skip };
+}
+
+async function castVote(state: SongRequestState, req: Extract<SongRequestAction, { action: 'vote' }>, login: string): Promise<SongRequestResult> {
+  const ignored = { ok: false, messages: [] };
+  if (!/^[a-z0-9_]{1,25}$/.test(login) || !['sucks', 'keep'].includes(req.choice)) return ignored;
+  const show = await activeShowStart();
+  if (!show) return ignored;
+  const snapshot = await fetchSpotifyNowPlaying();
+  if (!ballotOpen(state, snapshot) || !samePlay(req, snapshot)) return ignored;
+  if (!state.vote || state.vote.show !== show || !samePlay(state.vote, snapshot)) {
+    state.vote = { show, trackId: req.trackId, deviceId: req.deviceId, startedAt: req.startedAt, choices: {} };
+  }
+  const vote = state.vote;
+  if (vote.closed) return ignored;
+  if (vote.choices[login] === req.choice) return { ok: true, messages: [], votes: tally(vote) };
+  vote.choices = { ...vote.choices, [login]: req.choice };
+  const votes = tally(vote);
+  if (votes.skip < 3 || votes.skip < 2 * votes.keep) {
+    await saveState(state);
+    return { ok: true, messages: [], votes };
+  }
+  // A cached poll can still describe the previous song. Recheck immediately before advancing.
+  const fresh = await fetchSpotifyNowPlaying(true);
+  if (!ballotOpen(state, fresh) || !samePlay(vote, fresh) || await activeShowStart() !== show) return ignored;
+  vote.closed = true;
+  state.lastSkipAt = Date.now();
+  await saveState(state);
+  const res = await spotifyUserFetch('/me/player/next?device_id=' + encodeURIComponent(vote.deviceId), { method: 'POST' });
+  if (!res?.ok) return { ok: false, messages: ['The vote passed, but Spotify couldn’t skip that track.'] };
+  return { ok: true, messages: ['⏭ Chat voted to skip ' + fresh.track!.name + ' (' + votes.skip + ' skip, ' + votes.keep + ' keep).'] };
+}
+
 export async function songRequestStatus(snapshot: SpotifyNowPlayingSnapshot) {
   const state = await loadState();
-  return { requestsOn: state.enabled, availability: requestAvailability(state, snapshot) };
+  const ballot = state.vote && samePlay(state.vote, snapshot) ? state.vote : undefined;
+  const votes = ballotOpen(state, snapshot) && !ballot?.closed ? tally(ballot) : undefined;
+  const startedAt = votes ? Date.now() - (snapshot.track?.progressMs ?? 0) : undefined;
+  return { requestsOn: state.enabled, availability: requestAvailability(state, snapshot), votes, startedAt };
 }
 
 export function advanceSongRequests(snapshot?: SpotifyNowPlayingSnapshot, opts: { deliver?: boolean } = { deliver: true }) {
