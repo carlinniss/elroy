@@ -2,9 +2,61 @@ import { describe, expect, it, vi } from 'vitest';
 import { updateBounty } from '@/lib/elroy-bounty';
 import { getPlayerChips } from '@/lib/blackjack';
 import { creditChat, getViewerRanks } from '@/lib/viewer-ranks';
+import { followAge } from '@/lib/follow-tenure';
+import { automaticSpotlight, viewerStats } from '@/lib/viewer-spotlight';
+import { incrementTriviaWin } from '@/lib/trivia-scores';
 import { emptySongRequestState, fairQueue, planSongRequestTick, type SongRequest } from '@/lib/song-requests';
 
 describe('community features', () => {
+  it('uses real anniversaries and gives viewers a week to check in', () => {
+    const age = (start: string, end: string) => followAge(start + 'T17:00:00Z', new Date(end + 'T17:00:00Z'));
+    expect(age('2024-02-29', '2025-02-27')?.milestone).toBeNull();
+    expect(age('2024-02-29', '2025-02-28')?.milestone).toBe('1 year');
+    expect(age('2025-01-31', '2025-03-01')).toMatchObject({ tenure: '1 month 1 day', milestone: '1 month' });
+    expect(age('2025-01-31', '2025-03-07')?.milestone).toBeNull();
+    expect(age('2025-04-01', '2025-10-02')?.milestone).toBe('6 months');
+    expect(age('2025-04-02', '2025-04-01')).toBeNull();
+  });
+
+  it('features verified milestones once and spaces shoutouts across viewers', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('NEXT_PUBLIC_TWITCH_CHANNEL', 'host');
+    vi.stubEnv('TWITCH_BOT_OAUTH_TOKEN', 'chat-only');
+    vi.stubEnv('TWITCH_OAUTH_TOKEN', 'broadcaster');
+    const twitch = vi.fn(async (url: string, init: RequestInit) => {
+      const auth = new Headers(init.headers).get('Authorization');
+      if (url.endsWith('/validate')) {
+        const host = auth === 'OAuth broadcaster';
+        return Response.json({ login: host ? 'host' : 'bot', user_id: host ? '1' : '2', client_id: 'app',
+          scopes: host ? ['moderator:read:followers'] : ['chat:read'] });
+      }
+      if (url.includes('/users?')) return Response.json({ data: [{ id: '3' }] });
+      if (auth !== 'Bearer broadcaster' || !url.includes('broadcaster_id=1&user_id=3')) return Response.json({ data: [] });
+      return Response.json({ data: [{ user_id: '3', followed_at: '2024-06-03T17:00:00Z' }] });
+    });
+    vi.stubGlobal('fetch', twitch);
+    try {
+      vi.setSystemTime(new Date('2026-06-04T17:00:00Z'));
+      const scores = await creditChat('alex');
+      await incrementTriviaWin('alex', 'cannabis', 3);
+      const stats = await viewerStats('alex');
+      expect(stats.detail).toContain('2 years 1 day');
+      expect(stats.detail).toContain('1 day in chat · Chat points 1 · Trivia points 3');
+      expect((await automaticSpotlight('alex', '3', scores!))?.detail).toContain('2 years');
+      const regular = { chat: 50, regulars: 5 };
+      expect(await automaticSpotlight('sam', '4', regular)).toBeNull();
+      vi.advanceTimersByTime(301_000);
+      expect(await automaticSpotlight('alex', '3', scores!)).toBeNull();
+      expect((await automaticSpotlight('sam', '4', regular))?.detail).toContain('5 days');
+      vi.advanceTimersByTime(86_400_000);
+      expect(await automaticSpotlight('alex', '3', scores!)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  });
+
   it('credits spaced chat, counts days once, and retains monthly scores', async () => {
     vi.useFakeTimers();
     try {

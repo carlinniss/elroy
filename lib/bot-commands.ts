@@ -5,7 +5,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  * id here without a handler (or a handler without a docs entry) is a compile error.
  */
 export type BotCommandId =
-  | 'ranks' | 'bounty' | 'aboutme' | 'commands'
+  | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'spotlight'
   | 'trivia' | 'leaderboard'
   | 'chips' | 'bjtop' | 'loan' | 'debt' | 'give' | 'season'
   | 'bj' | 'bet' | 'hit' | 'stand' | 'double' | 'table' | 'dare' | 'bjstop'
@@ -46,6 +46,8 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         example: 'Elroy what game are we on?',
       },
       { id: 'ranks', command: '!elroyranks', description: 'See the monthly top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
+      { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points.' },
+      { id: 'spotlight', command: '!elroyspotlight', audience: 'mod', description: 'Celebrate a viewer in chat and on screen.', example: '!elroyspotlight @viewer' },
       { id: 'bounty', command: '!elroybounty', description: 'Start or check the daily team trivia challenge while live. Five wins from at least three players in 45 minutes earns each contributor 100 OG chips.' },
       {
         id: 'aboutme', command: '!aboutme',
@@ -276,8 +278,10 @@ const CHAT_HELP_TEASERS = [
   'Got a music head in the room? Type !trivia music90s to start a round. Put your answer straight in chat. First correct answer takes the points.',
   'Anyone can open roulette. Type !roulette, then !rbet red 50 to put 50 play-money chips on red. Type !chips to see your stack.',
   'Feeling lucky? Type !pick3 to open a draw, then !p3bet straight 420 10 to play 420 in that exact order for 10 chips. For four digits, try !pick4 and !p4bet straight 1234 10.',
-  'When requests are open, type !sr followed by the song and artist to add your pick. Type !queue to see where it landed.',
+  'How long have you been with the crew? Type !elroystats to see your follow date, days in chat and monthly points.',
 ];
+
+export const SONG_REQUEST_INVITE = '🎵 Song requests are open! What do you want to hear? Type !sr song title by artist or !sr followed by a Spotify track link. Check your spot with !queue.';
 
 export function buildPeriodicCommandHelpMessage(index: number): string {
   return CHAT_HELP_TEASERS[index % CHAT_HELP_TEASERS.length] + ' • More: !elroycommands';

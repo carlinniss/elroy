@@ -1,3 +1,4 @@
+import { formatFollowTenure } from '@/lib/follow-tenure';
 import type { TriviaCategory } from '@/lib/cannabis-trivia';
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 
@@ -74,18 +75,6 @@ function pushRecentMessage(recent: string[], message: string) {
   return next.slice(0, MAX_RECENT_TO_ELROY);
 }
 
-function formatFollowTenureFromIso(followedAt: string) {
-  const ms = Date.now() - new Date(followedAt).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return 'recently';
-  const days = Math.floor(ms / 86_400_000);
-  if (days < 1) return 'less than a day';
-  if (days < 30) return `${days} day${days === 1 ? '' : 's'}`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months} month${months === 1 ? '' : 's'}`;
-  const years = Math.floor(months / 12);
-  return `${years} year${years === 1 ? '' : 's'}`;
-}
-
 function applyEvent(profile: UserMemoryProfile, event: UserMemoryEvent): UserMemoryProfile {
   const now = Date.now();
   const next: UserMemoryProfile = {
@@ -135,7 +124,7 @@ function applyEvent(profile: UserMemoryProfile, event: UserMemoryEvent): UserMem
       next.notes = pushUniqueNote(
         next.notes,
         event.followedAt
-          ? `Followed the channel (${formatFollowTenureFromIso(event.followedAt)}).`
+          ? `Followed the channel on ${event.followedAt.slice(0, 10)}.`
           : 'Followed the channel.',
       );
       break;
@@ -220,7 +209,7 @@ export function formatProfileFacts(profile: UserMemoryProfile): string {
   ];
 
   if (profile.followedAt) {
-    lines.push(`- Twitch follow: since ${profile.followedAt} (${formatFollowTenureFromIso(profile.followedAt)} ago)`);
+    lines.push(`- Twitch follow: since ${profile.followedAt} (${formatFollowTenure(profile.followedAt)} ago)`);
   }
 
   if (profile.recentToElroy.length) {
@@ -277,7 +266,7 @@ export function formatViewerBrief(profile: UserMemoryProfile | null): string {
     facts.push('has talked to you a couple of times before');
   }
   if (profile.followedAt) {
-    facts.push(`following for ${formatFollowTenureFromIso(profile.followedAt)}`);
+    facts.push(`following for ${formatFollowTenure(profile.followedAt)}`);
   }
   const wins = profile.triviaWins;
   const totalWins = (wins.cannabis ?? 0) + (wins.freaky ?? 0) + (wins.music90s ?? 0);

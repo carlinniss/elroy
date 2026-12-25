@@ -189,6 +189,10 @@ While Spotify is playing on the stream computer, the broadcaster can type `!sr p
 
 ### Monthly ranks and daily bounty
 
+Type `!elroystats` to see your Twitch follow date and time following, plus your monthly chat points, active days and trivia points. The host and mods can use `!elroyspotlight @viewer` to put those stats in chat and on screen for 12 seconds. During live streams, Elroy celebrates viewers who chat within a week of a one, three, or six month follow milestone or a yearly anniversary. He also celebrates active days and chat points. Automatic shoutouts are limited to one per viewer per day and one every five minutes across the channel.
+
+Elroy invites chat to request music when Spotify is playing and the request queue is ready. While requests stay open, a music invite takes the place of a regular help reminder about every 21 minutes.
+
 Type `!elroyranks chat`, `!elroyranks regulars`, or `!elroyranks trivia` for the top three by chat activity, distinct chat days, or trivia points. Elroy rotates these boards on the OBS overlay. Add `ranks=off` to the browser source query string to hide them.
 
 During a stream, anyone can type `!elroybounty` to open the daily crew challenge or check progress. Win five trivia rounds together in 45 minutes with at least three different winners. Each contributing winner earns 100 OG chips.

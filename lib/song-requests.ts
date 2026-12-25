@@ -10,6 +10,7 @@
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import { fetchSpotifyNowPlaying, spotifyUserFetch, type SpotifyNowPlayingSnapshot } from '@/lib/spotify';
 import { getFollowInfo } from '@/lib/twitch-mod';
+import { SONG_REQUEST_INVITE } from '@/lib/bot-commands';
 
 const STATE_KEY = 'elroy:sr:state';
 export const MAX_QUEUE = 20;
@@ -394,6 +395,11 @@ export function handleSongRequestAction(req: SongRequestAction) {
   return withQueue(() => applySongRequestAction(req));
 }
 
+async function openingMessage(state: SongRequestState, fallback: string) {
+  const playback = await fetchSpotifyNowPlaying().catch(() => null);
+  return playback && requestAvailability(state, playback) === 'open' ? SONG_REQUEST_INVITE : fallback;
+}
+
 async function applySongRequestAction(req: SongRequestAction): Promise<SongRequestResult> {
   const login = req.username.trim().toLowerCase();
   const state = await loadState();
@@ -401,6 +407,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
   if (req.action === 'pin' || req.action === 'unpin' || req.action === 'hold' || req.action === 'resume' || req.action === 'replay') {
     const host = (process.env.NEXT_PUBLIC_TWITCH_CHANNEL || '').trim().replace(/^#/, '').toLowerCase();
     if (!host || login !== host) return { ok: false, messages: [] };
+    const wasHeld = state.held;
     let message: string;
     if (req.action === 'pin') {
       const device = (await fetchSpotifyNowPlaying()).deviceId;
@@ -426,6 +433,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
       if (state.held && state.pushed) message += ' Already sent to Spotify: ' + state.pushed.name + '.';
     }
     await saveState(state);
+    if (req.action === 'resume' && wasHeld) message = await openingMessage(state, message);
     return { ok: true, messages: [message] };
   }
 
@@ -435,9 +443,11 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
 
   if (req.action === 'toggle') {
     if (!req.isMod) return { ok: false, messages: [] };
+    if (req.enabled && state.enabled) return { ok: true, messages: ['🎵 Song requests are already ON.'] };
     state.enabled = req.enabled;
     await saveState(state);
-    return { ok: true, messages: [req.enabled ? '🎵 Song requests are ON — !sr <song or Spotify link>' : '🎵 Song requests are OFF.'] };
+    const message = req.enabled ? await openingMessage(state, '🎵 Song requests are ON.') : '🎵 Song requests are OFF.';
+    return { ok: true, messages: [message] };
   }
 
   if (req.action === 'clear') {
@@ -567,10 +577,17 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
   return { ok: true, messages: [`🎶 @${display} added ${track.name} — ${artists} (#${position} in line). Wrong one? !wrongsong, then try "song by artist" or a Spotify link.`] };
 }
 
-/** Called on every now-playing poll: announce requests as they start, hand the next one to Spotify. */
-/** For the now-playing card's "requests on/off" tag. */
-export async function songRequestsEnabled(): Promise<boolean> {
-  return (await loadState()).enabled;
+export function requestAvailability(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
+  if (!state.enabled) return 'off';
+  if (state.queue.length >= MAX_QUEUE) return 'full';
+  if (state.held || (state.pushRetryAt ?? 0) > Date.now() || !snapshot.connected || !snapshot.playing
+    || !snapshot.track || !snapshot.deviceId || (state.pinnedDevice && state.pinnedDevice !== snapshot.deviceId)) return 'waiting';
+  return 'open';
+}
+
+export async function songRequestStatus(snapshot: SpotifyNowPlayingSnapshot) {
+  const state = await loadState();
+  return { requestsOn: state.enabled, availability: requestAvailability(state, snapshot) };
 }
 
 export function advanceSongRequests(snapshot?: SpotifyNowPlayingSnapshot, opts: { deliver?: boolean } = { deliver: true }) {

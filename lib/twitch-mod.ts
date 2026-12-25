@@ -4,9 +4,12 @@ import {
   getBroadcasterTwitchCredentials,
   getModTwitchCredentials,
   getUserIdByLogin,
+  resolveTwitchChatTokenCandidates,
   twitchGet,
   twitchPost,
 } from '@/lib/twitch';
+
+import { formatFollowTenure } from '@/lib/follow-tenure';
 
 export type ModCredentials = {
   token: string;
@@ -19,36 +22,40 @@ export type ModCredentials = {
 
 export { getModTwitchCredentials };
 
-export function formatFollowTenure(followedAt: string): string {
-  const ms = Date.now() - new Date(followedAt).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return 'just followed';
-  const days = Math.floor(ms / 86_400_000);
-  if (days < 1) return 'less than a day';
-  if (days < 30) return `${days} day${days === 1 ? '' : 's'}`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months} month${months === 1 ? '' : 's'}`;
-  const years = Math.floor(months / 12);
-  const remMonths = months % 12;
-  if (remMonths === 0) return `${years} year${years === 1 ? '' : 's'}`;
-  return `${years}y ${remMonths}mo`;
+export { formatFollowTenure };
+
+// The chat account often has only IRC scopes. Use the channel owner's scoped
+// identity for follower reads, with a scoped moderator as fallback.
+async function followerReader() {
+  const channel = getBroadcasterLogin();
+  if (!channel) return null;
+  const readers = (await resolveTwitchChatTokenCandidates()).filter(c => c.scopes.includes('moderator:read:followers'));
+  const reader = readers.find(c => c.login.toLowerCase() === channel) ?? readers[0];
+  if (!reader) return null;
+  const broadcasterId = reader.login.toLowerCase() === channel ? reader.userId
+    : await getBroadcasterId(channel, reader.token, reader.clientId);
+  return broadcasterId ? { ...reader, broadcasterId } : null;
 }
 
-export async function getFollowInfo(username: string) {
-  const creds = await getModTwitchCredentials();
-  const broadcasterLogin = getBroadcasterLogin();
-  if (!creds || !broadcasterLogin) return null;
+let cachedReader: { until: number; result: ReturnType<typeof followerReader> } | undefined;
 
-  const userId = await getUserIdByLogin(username, creds.token, creds.clientId);
-  if (!userId) return null;
-
+export async function getFollowInfo(username: string, chatUserId?: string) {
   try {
+    if (!cachedReader || cachedReader.until <= Date.now()) {
+      cachedReader = { until: Date.now() + 5 * 60_000, result: followerReader() };
+    }
+    const creds = await cachedReader.result;
+    if (!creds) return null;
+    const userId = chatUserId && /^\d+$/.test(chatUserId) ? chatUserId
+      : await getUserIdByLogin(username, creds.token, creds.clientId);
+    if (!userId) return null;
     const data = await twitchGet(
-      `/channels/followers?broadcaster_id=${creds.broadcasterId}&user_id=${userId}&moderator_id=${creds.moderatorId}`,
+      `/channels/followers?broadcaster_id=${creds.broadcasterId}&user_id=${userId}`,
       creds.token,
       creds.clientId,
     );
     const entry = data.data?.[0] as { user_id?: string; user_login?: string; followed_at?: string } | undefined;
-    if (!entry?.followed_at) return null;
+    if (!entry?.followed_at || entry.user_id !== userId) return null;
     return {
       user_id: entry.user_id ?? userId,
       user_login: entry.user_login ?? username.toLowerCase(),

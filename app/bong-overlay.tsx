@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import type { ViewerRanks } from '@/lib/viewer-ranks';
+import type { Spotlight } from '@/lib/viewer-spotlight';
 import { useSearchParams } from 'next/navigation';
 import tmi from 'tmi.js';
 import {
@@ -20,6 +21,7 @@ import {
 } from '@/lib/sub-tenure';
 import {
   buildPeriodicCommandHelpMessage,
+  SONG_REQUEST_INVITE,
   buildCommandsChatReply,
   buildCommandsPageUrl,
   COMMANDS_ALLOWED_WHILE_MUTED,
@@ -45,6 +47,13 @@ import { mentionsElroy, misnamesElroyAsLRoy } from '@/lib/elroy-mention';
 import { getStreamerDisplayName } from '@/lib/streamer-name';
 
 const rankLabels = { chat: 'Chat points', regulars: 'Days in chat', trivia: 'Trivia points' };
+const requestLabels = {
+  open: 'Requests open · !sr song title by artist',
+  full: 'Request queue full',
+  waiting: 'Request playback on hold',
+  off: 'Song requests off',
+};
+type TrackCard = { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels };
 const rankingBots = new Set(['wizebot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot']);
 
 const BOT_SESSION_HEARTBEAT_MS = 8_000;
@@ -109,7 +118,13 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     winner?: string;
     answer?: string;
   } | null>(null);
-  const [widgetTrack, setWidgetTrack] = useState<{ name: string; artists: string; requestedBy?: string; requestsOff?: boolean } | null>(null);
+  const [widgetTrack, setWidgetTrack] = useState<TrackCard | null>(null);
+  const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
+  useEffect(() => {
+    if (!spotlight || widgetTrivia) return;
+    const hide = setTimeout(() => setSpotlight(null), 12_000);
+    return () => clearTimeout(hide);
+  }, [spotlight, widgetTrivia]);
   const [widgetTables, setWidgetTables] = useState({ blackjack: false, roulette: false, pick3: false, pick4: false });
   const [rankCard, setRankCard] = useState<{ title: string; rows: ViewerRanks['chat'] } | null>(null);
   const lastRankCredit = useRef(new Map<string, number>());
@@ -226,6 +241,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const roulettePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pickPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastCommandHelpAtRef = useRef(0);
+  const lastInviteAt = useRef(0);
+  const requestsOpenAt = useRef(0);
   const commandHelpIndexRef = useRef(0);
   const commandsPageUrlRef = useRef('');
   const spotifyPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -602,10 +619,29 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     return () => { stopped = true; clearInterval(timer); clearTimeout(hide); setRankCard(null); };
   }, [isActive, showWidgets, searchParams, readRanks]);
 
-  const communityCommand = async (command: 'ranks' | 'bounty', arg: string) => {
+  const celebrateViewer = (card: Spotlight) => {
+    if (isFullyMuted()) return;
+    setSpotlight(card);
+    void sayChat('🎉 Big love to @' + card.username + '! ' + card.detail);
+  };
+
+  const communityCommand = async (command: 'ranks' | 'bounty' | 'stats' | 'spotlight', arg: string) => {
     if (Date.now() - lastCommunityCommand.current < 5000) return;
     lastCommunityCommand.current = Date.now();
     try {
+      if (command === 'stats' || command === 'spotlight') {
+        const login = arg.toLowerCase().replace(/^@/, '');
+        if (!/^[a-z0-9_]{1,25}$/.test(login) || rankingBots.has(login) || isOffensiveUsername(login)) {
+          return void sayChat('Try !elroyspotlight @viewer with a Twitch username.');
+        }
+        const res = await fetch('/api/viewer-ranks?username=' + login, { headers: controlHeaders(), cache: 'no-store' });
+        if (!res.ok) throw new Error();
+        const card: Spotlight = await res.json();
+        if (isFullyMuted()) return;
+        if (!card.detail) return void sayChat('No confirmed stats for @' + login + ' yet. Chat or play !trivia to earn points.');
+        if (command === 'spotlight') return celebrateViewer(card);
+        return void sayChat('@' + login + ' • ' + card.detail);
+      }
       if (command === 'bounty') {
         if (!streamLiveRef.current) return void sayChat('The crew bounty opens when the channel goes live. Type !elroybounty then to start it.');
         const res = await fetch('/api/bounty', { method: 'POST', headers: controlHeaders() });
@@ -753,6 +789,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     try {
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
         startedAt: streamStartedAtRef.current,
+        lastInviteAt: lastInviteAt.current,
+        lastHelpAt: lastCommandHelpAtRef.current,
         savedAt: Date.now(),
         messages: sessionChatRef.current,
       }));
@@ -777,6 +815,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       if (!raw) return;
       const parsed = JSON.parse(raw) as {
         startedAt?: number;
+        lastInviteAt?: number;
+        lastHelpAt?: number;
         savedAt?: number;
         messages?: Array<{ user: string; text: string; at: number }>;
       };
@@ -792,6 +832,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       }
       if (parsed.startedAt && Array.isArray(parsed.messages)) {
         streamStartedAtRef.current = parsed.startedAt;
+        lastInviteAt.current = parsed.lastInviteAt ?? 0;
+        lastCommandHelpAtRef.current = parsed.lastHelpAt ?? Date.now();
         sessionChatRef.current = parsed.messages.slice(0, SESSION_CHAT_MAX);
       }
     } catch (e) {
@@ -1504,6 +1546,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       sessionChatRef.current = [];
       lastCommandHelpAtRef.current = Date.now();
       commandHelpIndexRef.current = 0;
+      lastInviteAt.current = 0;
       activeTriviaRef.current = null;
       recentTriviaHistoryRef.current = [];
       void queueBongLogic(buildStreamGreetingPrompt(viewerCount, randomCannabisFact()));
@@ -1815,10 +1858,24 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         reason?: string;
         requestMessages?: string[];
         requestedBy?: string | null;
-        requestsOn?: boolean;
+        availability?: keyof typeof requestLabels;
         requestIntro?: { name: string; artists: string; releaseYear?: string; requestedByDisplay: string } | null;
       };
-      if (data.connected && data.reason === 'api_error') return;
+      const now = Date.now();
+      const open = data.connected && data.playing && data.track && data.availability === 'open';
+      const reopened = now - requestsOpenAt.current > 30_000;
+      requestsOpenAt.current = open ? now : 0;
+      if (open && streamLiveRef.current && !isFullyMuted() && !data.requestIntro &&
+          now - (streamStartedAtRef.current ?? now) >= 30_000 &&
+          (!lastInviteAt.current || (reopened && now - lastInviteAt.current >= COMMAND_HELP_INTERVAL_MS))) {
+        lastInviteAt.current = now;
+        lastCommandHelpAtRef.current = now;
+        void sayChat(SONG_REQUEST_INVITE);
+      }
+      if (data.connected && data.reason === 'api_error') {
+        setWidgetTrack(null);
+        return;
+      }
       if (data.connected && data.playing && data.track) {
         // Now-playing card stays up for the whole song.
         notPlayingPollsRef.current = 0;
@@ -1826,10 +1883,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           name: data.track.name,
           artists: data.track.artists.join(', '),
           requestedBy: data.requestedBy ?? undefined,
-          requestsOff: data.requestsOn === false,
+          availability: data.availability ?? 'waiting',
         };
         setWidgetTrack((prev) => (
-          prev && prev.name === card.name && prev.artists === card.artists && prev.requestedBy === card.requestedBy && prev.requestsOff === card.requestsOff
+          prev && prev.name === card.name && prev.artists === card.artists && prev.requestedBy === card.requestedBy && prev.availability === card.availability
             ? prev
             : card
         ));
@@ -1849,6 +1906,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         void queueBongLogic(buildSongRequestIntroPrompt(data.requestIntro));
       }
       if (!data.connected) {
+        setWidgetTrack(null);
         maybeRemindSpotifyReconnect(data.reason);
         return;
       }
@@ -2131,6 +2189,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
   const announceCommandHelp = useCallback(() => {
     if (!streamLiveRef.current || isFullyMuted()) return;
+    const now = Date.now();
+    if (now - requestsOpenAt.current <= 20_000 && now - lastInviteAt.current >= 3 * COMMAND_HELP_INTERVAL_MS) {
+      lastInviteAt.current = now;
+      void sayChat(SONG_REQUEST_INVITE);
+      return;
+    }
     const message = buildPeriodicCommandHelpMessage(commandHelpIndexRef.current);
     commandHelpIndexRef.current += 1;
     void sayChat(message);
@@ -2508,7 +2572,14 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         headers: controlHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       });
-      const data = await res.json().catch(() => ({})) as { messages?: string[] };
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; messages?: string[] };
+      if (data.ok && (payload.action === 'toggle' || payload.action === 'hold' || payload.action === 'resume' || payload.action === 'pin')) {
+        requestsOpenAt.current = 0;
+        if (data.messages?.includes(SONG_REQUEST_INVITE)) {
+          lastInviteAt.current = Date.now();
+          lastCommandHelpAtRef.current = Date.now();
+        }
+      }
       for (const line of data.messages ?? []) {
         if (line.trim()) void sayChat(line);
       }
@@ -2683,8 +2754,14 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         const now = Date.now();
         if (now - (lastRankCredit.current.get(normalizedUser) ?? 0) >= 10_000) {
           lastRankCredit.current.set(normalizedUser, now);
+          const live = streamLiveRef.current && !isFullyMuted();
           void fetch('/api/viewer-ranks', { method: 'POST', headers: controlHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ username: normalizedUser }) }).catch(() => {});
+            body: JSON.stringify({ username: normalizedUser, userId: t['user-id'], live }) })
+            .then(async res => {
+              if (res.status !== 200) return;
+              const card: Spotlight = await res.json();
+              if (streamLiveRef.current && clientRef.current === client) celebrateViewer(card);
+            }).catch(() => {});
         }
       }
 
@@ -2742,6 +2819,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
       switch (command.id) {
         case 'ranks': case 'bounty': return void communityCommand(command.id, arg);
+        case 'stats': return void communityCommand('stats', normalizedUser);
+        case 'spotlight': return isMod ? void communityCommand('spotlight', arg) : undefined;
         case 'leaderboard': return void announceTriviaLeaderboard(username);
         case 'season': return void announceTriviaSeason(username);
         case 'aboutme': return void announceAboutMe(username);
@@ -2943,6 +3022,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     <div style={{ height: '100vh', padding: '60px', color: 'white', backgroundColor: 'transparent', fontFamily: 'sans-serif' }}>
       {showWidgets && isActive ? (
         <OverlayWidgets
+          spotlight={searchParams.get('ranks') === 'off' ? null : spotlight}
           rankCard={rankCard}
           trivia={widgetTrivia}
           track={widgetTrack}
@@ -3047,15 +3127,17 @@ const widgetCard: React.CSSProperties = {
 
 /** Viewer-facing cards (bottom-left). Hide with ?widgets=off on the OBS source URL. */
 function OverlayWidgets({
+  spotlight,
   rankCard,
   trivia,
   track,
   tables,
   now,
 }: {
+  spotlight: Spotlight | null;
   rankCard: { title: string; rows: ViewerRanks['chat'] } | null;
   trivia: { category: TriviaCategory; question: string; points: number; endsAt: number; winner?: string; answer?: string } | null;
-  track: { name: string; artists: string; requestedBy?: string; requestsOff?: boolean } | null;
+  track: TrackCard | null;
   tables: { blackjack: boolean; roulette: boolean; pick3: boolean; pick4: boolean };
   now: number;
 }) {
@@ -3068,7 +3150,7 @@ function OverlayWidgets({
   const secondsLeft = trivia ? Math.max(0, Math.ceil((trivia.endsAt - now) / 1000)) : 0;
   const clock = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`;
 
-  if (!rankCard && !trivia && !track && !openTables.length) return null;
+  if (!spotlight && !rankCard && !trivia && !track && !openTables.length) return null;
 
   return (
     <>
@@ -3081,16 +3163,15 @@ function OverlayWidgets({
             <div style={{ fontSize: 15, color: 'rgba(255,255,255,0.7)' }}>{track.artists}</div>
             {track.requestedBy ? (
               <div style={{ fontSize: 14, color: '#C4B5FD', marginTop: 2 }}>requested by @{track.requestedBy.replace(/^@/, '')}</div>
-            ) : (
-              <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.5)', marginTop: 2 }}>
-                {track.requestsOff ? 'song requests off' : 'type !sr <song> to request'}
-              </div>
-            )}
+            ) : null}
+            <div style={{ fontSize: 14, color: track.availability === 'open' ? '#86EFAC' : '#CBD5E1', marginTop: 3 }}>
+              {requestLabels[track.availability]}
+            </div>
           </div>
         </div>
       </div>
     ) : null}
-    {rankCard || trivia || openTables.length ? (
+    {spotlight || rankCard || trivia || openTables.length ? (
     <div style={{ position: 'fixed', left: 32, bottom: 32, display: 'flex', flexDirection: 'column', gap: 12, zIndex: 900 }}>
       {trivia ? (
         <div style={widgetCard}>
@@ -3106,7 +3187,14 @@ function OverlayWidgets({
           </div>
         </div>
       ) : null}
-      {rankCard && !trivia ? (
+      {spotlight && !trivia ? (
+        <div style={{ ...widgetCard, borderColor: '#FBBF24', maxWidth: 380 }}>
+          <div style={{ color: '#FDE68A', fontSize: 14, fontWeight: 700 }}>VIEWER SPOTLIGHT</div>
+          <strong style={{ fontSize: 23, overflowWrap: 'anywhere' }}>@{spotlight.username}</strong>
+          <div style={{ fontSize: 17, lineHeight: 1.4, marginTop: 4 }}>{spotlight.detail}</div>
+        </div>
+      ) : null}
+      {rankCard && !spotlight && !trivia ? (
         <div style={{ ...widgetCard, minWidth: 250 }}>
           <div style={{ color: '#C4B5FD', fontSize: 14 }}>THIS MONTH · !elroyranks</div>
           <strong style={{ fontSize: 21 }}>{rankCard.title}</strong>

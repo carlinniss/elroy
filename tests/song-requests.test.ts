@@ -3,6 +3,8 @@ import {
   emptySongRequestState,
   formatQueueMessage,
   handleSongRequestAction,
+  requestAvailability,
+  MAX_QUEUE,
   parseSpotifyTrackRef,
   planSongRequestTick,
   resolveRequesterTier,
@@ -21,6 +23,19 @@ const playing = (id: string, progressMs: number, durationMs = 200_000) => ({
 });
 
 describe('song request helpers', () => {
+  it('invites requests only with room and active playback on the stream device', () => {
+    const state = { ...emptySongRequestState(), pinnedDevice: 'studio' };
+    const playback = { ...playing('current', 10), connected: true, deviceId: 'studio' };
+    expect(requestAvailability(state, playback)).toBe('open');
+    expect(requestAvailability({ ...state, enabled: false }, playback)).toBe('off');
+    expect(requestAvailability({ ...state, held: true }, playback)).toBe('waiting');
+    expect(requestAvailability({ ...state, queue: Array(MAX_QUEUE).fill(req(1)) }, playback)).toBe('full');
+    expect(requestAvailability({ ...state, pushRetryAt: Date.now() + 60_000 }, playback)).toBe('waiting');
+    expect(requestAvailability(state, { ...playback, deviceId: 'phone' })).toBe('waiting');
+    expect(requestAvailability(state, { ...playback, playing: false })).toBe('waiting');
+    expect(requestAvailability(state, { ...playback, connected: false })).toBe('waiting');
+  });
+
   it('reads Spotify links and URIs', () => {
     expect(parseSpotifyTrackRef('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=x')).toBe('4uLU6hMCjMI75M1A2tKUQC');
     expect(parseSpotifyTrackRef('https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC')).toBe('4uLU6hMCjMI75M1A2tKUQC');

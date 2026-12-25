@@ -1,6 +1,6 @@
 import { transcriptDate } from '@/lib/transcript';
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
-import { currentSeasonId, getTriviaSeasonLeaders } from '@/lib/trivia-scores';
+import { currentSeasonId, getTriviaSeasonLeaders, seasonPointsFor } from '@/lib/trivia-scores';
 
 export type Leader = { username: string; score: number };
 export type ViewerRanks = Record<'chat' | 'regulars' | 'trivia', Leader[]>;
@@ -9,15 +9,16 @@ const TEN_SECONDS = 10_000;
 // Update both rankings together. Replayed messages inside the cooldown earn no extra credit.
 const update = `
 if redis.call('SET', KEYS[3], '1', 'NX', 'PX', 10000) then
-  redis.call('ZINCRBY', KEYS[1], 1, ARGV[1])
+  local points = redis.call('ZINCRBY', KEYS[1], 1, ARGV[1])
   if redis.call('SADD', KEYS[4], ARGV[1]) == 1 then
     redis.call('ZINCRBY', KEYS[2], 1, ARGV[1])
   end
   redis.call('EXPIRE', KEYS[1], 3456000)
   redis.call('EXPIRE', KEYS[2], 3456000)
   redis.call('EXPIRE', KEYS[4], 172800)
+  return {points, redis.call('ZSCORE', KEYS[2], ARGV[1])}
 end
-return 1`;
+return nil`;
 
 let month = '';
 const local = new Map<string, { chat: number; regulars: number; day: string; last: number }>();
@@ -31,8 +32,9 @@ export async function creditChat(username: string, now = new Date()) {
   const prefix = period(now);
   const day = transcriptDate(now);
   if (hasRedisStorage()) {
-    await redisCommand(['EVAL', update, 4, prefix + ':chat', prefix + ':regulars',
+    const result = await redisCommand(['EVAL', update, 4, prefix + ':chat', prefix + ':regulars',
       prefix + ':cooldown:' + username, prefix + ':day:' + day, username]);
+    if (Array.isArray(result)) return { chat: Number(result[0]), regulars: Number(result[1]) };
     return;
   }
   const entry = local.get(username) ?? { chat: 0, regulars: 0, day: '', last: -Infinity };
@@ -40,6 +42,19 @@ export async function creditChat(username: string, now = new Date()) {
   entry.chat++;
   if (entry.day !== day) entry.regulars++;
   local.set(username, { ...entry, day, last: now.getTime() });
+  return { chat: entry.chat, regulars: entry.regulars };
+}
+
+export async function getViewerScores(login: string, now = new Date()) {
+  const prefix = period(now);
+  async function score(category: 'chat' | 'regulars') {
+    if (hasRedisStorage()) return Number(await redisCommand(['ZSCORE', prefix + ':' + category, login]));
+    return local.get(login)?.[category] ?? 0;
+  }
+  const [chat, regulars, trivia] = await Promise.all([
+    score('chat'), score('regulars'), seasonPointsFor(login, currentSeasonId(now)),
+  ]);
+  return { chat, regulars, trivia };
 }
 
 export async function getViewerRanks(): Promise<ViewerRanks> {

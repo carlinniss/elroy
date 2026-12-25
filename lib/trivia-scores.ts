@@ -150,6 +150,7 @@ export async function incrementTriviaWin(
     }
   }
 
+  await recordSeasonPoints(login, safePoints);
   return incrementMemoryScore(username, category, safePoints);
 }
 
@@ -248,6 +249,13 @@ export function formatSeasonName(seasonId: string): string {
 }
 
 const memorySeason = new Map<string, Map<string, number>>();
+
+export async function seasonPointsFor(login: string, seasonId: string) {
+  if (hasRedisStorage()) {
+    return Number(await redisCommand(['ZSCORE', SEASON_KEY_PREFIX + seasonId, login]));
+  }
+  return memorySeason.get(seasonId)?.get(login) ?? 0;
+}
 
 async function recordSeasonPoints(login: string, points: number) {
   const seasonId = currentSeasonId();
