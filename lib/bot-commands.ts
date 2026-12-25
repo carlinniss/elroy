@@ -50,8 +50,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         description: 'Elroy tells you what he remembers — trivia wins, subs, mentions, follow tenure.',
       },
       {
-        id: 'commands', command: '!commands',
-        aliases: ['!cmds', '!help'],
+        id: 'commands', command: '!elroycommands',
         description: 'Post the link to this full command list in chat.',
       },
     ],
@@ -271,7 +270,7 @@ export function buildCommandsPageUrl(origin?: string): string {
 const CHAT_HELP_TEASERS = [
   (url: string) => `📖 Full Elroy command list (${countBotCommands()} cmds): ${url}`,
   (url: string) => `🎮 Games, trivia, chips & mod tools — see every command at ${url}`,
-  (url: string) => `📋 New here? Type !commands or open ${url}`,
+  (url: string) => `📋 New here? Type !elroycommands or open ${url}`,
   (url: string) => `🃏 Blackjack · roulette · Pick 3/4 · !trivia on demand — all commands: ${url}`,
 ];
 

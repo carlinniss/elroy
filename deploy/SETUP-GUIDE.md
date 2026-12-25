@@ -274,7 +274,7 @@ With the HUD visible (no `?hud=off`), the status box should show:
 Then test in chat:
 
 - `elroy you there?` → he replies
-- `!commands` → posts the command page link
+- `!elroycommands` → posts the command page link
 - `!chips` → shows 1000
 - Go live → he opens with "I AM ALIVE!"
 - Get a friend to follow or raid → a chat shoutout. If nothing happens, check `docker compose logs app | grep -i eventsub`.

@@ -417,8 +417,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     ));
   }, [normalizeChatFingerprint]);
 
-  const seedElroySpeakerLogins = useCallback(async (normalizedChannel: string) => {
-    const logins = new Set<string>([normalizedChannel]);
+  const seedElroySpeakerLogins = useCallback(async () => {
+    const logins = new Set<string>();
     const userIds = new Set<string>();
     // The bot's own login comes from its OAuth token (via /api/twitch/chat-status below).
 
@@ -445,7 +445,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         }
       }
     } catch {
-      /* chat-status optional — channel login still ignored */
+      /* chat-status optional — outbound messages are still checked for echoes */
     }
 
     elroySpeakerLoginsRef.current = logins;
@@ -2356,8 +2356,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   ) => {
     if (isFullyMuted()) return;
     const normalizedUser = username.toLowerCase();
-    if (moderateOffensiveChatter(username, displayName, undefined)) return;
-    if (isKnownElroySpeakerLogin(normalizedUser) || isElroySystemBroadcast(message)) return;
     rememberUser(username, displayName, { type: 'mention', message }, controlHeaders());
 
     const lower = message.toLowerCase();
@@ -2384,15 +2382,13 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     }
     lastMentionReplyByUserRef.current.set(normalizedUser, now);
     void queueBongLogic(buildMentionPrompt(username, message, isBroadcaster), username, username);
-  }, [announceStreamMetadata, buildMentionPrompt, controlHeaders, isElroySystemBroadcast, isKnownElroySpeakerLogin, moderateOffensiveChatter, queueBongLogic, requestSpotifyComment]);
+  }, [announceStreamMetadata, buildMentionPrompt, controlHeaders, queueBongLogic, requestSpotifyComment]);
 
   const handleLRoyMisname = useCallback((username: string, displayName: string, message: string) => {
     if (isFullyMuted()) return;
-    if (moderateOffensiveChatter(username, displayName, undefined)) return;
-    if (isKnownElroySpeakerLogin(username.toLowerCase()) || isElroySystemBroadcast(message)) return;
     rememberUser(username, displayName, { type: 'mention', message }, controlHeaders());
     void queueBongLogic(buildLRoyRoastPrompt(username, message), username);
-  }, [buildLRoyRoastPrompt, controlHeaders, isElroySystemBroadcast, isKnownElroySpeakerLogin, moderateOffensiveChatter, queueBongLogic]);
+  }, [buildLRoyRoastPrompt, controlHeaders, queueBongLogic]);
 
   const announceAboutMe = useCallback(async (username: string) => {
     try {
@@ -2612,7 +2608,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
     const chan = process.env.NEXT_PUBLIC_TWITCH_CHANNEL!;
     const normalizedChannel = chan.toLowerCase().replace(/^#/, '');
-    await seedElroySpeakerLogins(normalizedChannel);
+    await seedElroySpeakerLogins();
     chatMessageCountRef.current = 0;
     setRuntimeHud((prev) => ({ ...prev, irc: 'connecting…' }));
     const client = new tmi.Client({
@@ -2671,7 +2667,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         if (!isWizebot) {
           if (misnamesElroyAsLRoy(m)) {
             handleLRoyMisname(username, displayName, m);
-          } else if (mentionsElroy(m)) {
+          } else if (mentionsElroy(m) || Array.from(m.matchAll(/@([a-z0-9_]+)/gi)).some(([, login]) => elroySpeakerLoginsRef.current.has(login.toLowerCase()) && login.toLowerCase() !== normalizedChannel)) {
             handleElroyMention(username, displayName, m, isBroadcaster);
           } else if (streamLiveRef.current && !isFullyMuted() && !isBroadcaster) {
             chatMessageCountRef.current += 1;
@@ -2826,7 +2822,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       const opener = `Elroy initiated. ${randomCannabisFact()}`;
       rememberElroyOutbound(opener);
       const initiated = await sayChat(opener);
-      await seedElroySpeakerLogins(normalizedChannel);
+      await seedElroySpeakerLogins();
       if (!initiated) {
         setRuntimeHud((prev) => ({
           ...prev,

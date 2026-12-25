@@ -121,7 +121,7 @@ Key routes under `app/api/`: `chat`, `trivia/*`, `blackjack/*`, `roulette/*`, `p
 | --- | --- | --- |
 | Mention Elroy | Everyone | Say his name in chat — he responds. Ask about the stream title/game or Spotify. |
 | `!aboutme` | Everyone | Elroy reads what he remembers (trivia wins, subs, mentions, follow tenure). |
-| `!commands` / `!cmds` / `!help` | Everyone | Link to the full command list page (`/commands`). |
+| `!elroycommands` | Everyone | Link to the full command list page (`/commands`). |
 
 Elroy ignores his own messages and won't reply to his opening lines or system broadcasts.
 
@@ -201,7 +201,7 @@ Example: `!p3bet straight 420 50` · `!p4bet box 1234 25`
 * **Raids** — Elroy hypes the raider and sends a **raid shoutout** when mod credentials allow.
 * **Follows / subs / bits** — Twitch chat celebrations; richer sub/follow data when available.
 * **Highlighted messages** — Treated as notable chat (not spam).
-* **Command list** — Live docs at **`/commands`** (mobile-friendly). Elroy posts the link every **7 minutes** while live; type `!commands` anytime for the URL.
+* **Command list** — Live docs at **`/commands`** (mobile-friendly). Elroy posts the link every **7 minutes** while live; type `!elroycommands` anytime for the URL.
 * **Stream check-ins** — Periodic banter about viewer count and stream status (~15 min).
 * **Channel-point rewards** — create **Roast Me** and **Ask Elroy** rewards with *Require viewer to enter text* on. Elroy roasts the redeemer, or answers their question in chat. They're found by title when `TWITCH_OAUTH_TOKEN` has `channel:read:redemptions`, or you can set `ELROY_REWARD_ROAST_ID` / `ELROY_REWARD_ASK_ID`.
 * **Memory in replies** — when a regular mentions him, Elroy may bring up one thing he knows about them (sub tenure, trivia wins, how often they talk to him).

@@ -10,6 +10,11 @@ describe('parseChatCommand', () => {
     expect(parseChatCommand('!nowplaying')).toMatchObject({ id: 'np' });
   });
 
+  it('reserves a bot-specific command for the menu', () => {
+    expect(parseChatCommand('!elroycommands')?.id).toBe('commands');
+    for (const trigger of ['!commands', '!cmds', '!help']) expect(parseChatCommand(trigger)).toBeNull();
+  });
+
   it('ignores normal chat and unknown commands', () => {
     expect(parseChatCommand('elroy hi')).toBeNull();
     expect(parseChatCommand('!notacommand')).toBeNull();
