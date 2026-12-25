@@ -52,7 +52,7 @@ npm run typecheck
    npm run dev
    ```
 
-4. Open `http://localhost:3000?controlKey=YOUR_ELROY_CONTROL_SECRET`, click **IGNITE BONG**, and mention Elroy in chat — he's listening.
+4. Open `http://localhost:3000?controlKey=YOUR_ELROY_CONTROL_SECRET`, wait for Elroy to connect, and mention Elroy in chat — he's listening.
 
 ## Environment variables
 

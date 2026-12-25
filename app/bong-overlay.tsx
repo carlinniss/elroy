@@ -175,7 +175,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const MENTION_BURST_LIMIT = 4;
   const MENTION_BURST_WINDOW_MS = 60_000;
   const RECENT_REPLY_MEMORY = 6;
-  const AUTO_RESUME_STORAGE_KEY = 'elroy-auto-resume';
+  const startupStoppedRef = useRef(false);
   const POST_UPDATE_DIAGNOSTICS_KEY = 'elroy-post-update-diagnostics';
   const VERSION_POLL_MS = 90_000;
   const DIRECTIVE_POLL_MS = 12_000;
@@ -778,7 +778,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     }
 
     if (isActiveRef.current) {
-      localStorage.setItem(AUTO_RESUME_STORAGE_KEY, '1');
       try {
         await sayChat('🔄 Elroy updating — back in a few seconds.');
         await new Promise<void>((resolve) => setTimeout(resolve, 2000));
@@ -2561,11 +2560,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, [sayChat, stopChannelEventPolling, stopFollowerPolling, stopPowerupRedemptionPolling, stopStreamMonitoring, stopMuteCountdown]);
 
   const stopBot = useCallback(async (announceUser?: string) => {
-    try {
-      localStorage.removeItem(AUTO_RESUME_STORAGE_KEY);
-    } catch {
-      /* ignore */
-    }
+    startupStoppedRef.current = true;
     await releaseBotSessionLock();
     await disconnectBotClient(announceUser);
   }, [disconnectBotClient, releaseBotSessionLock]);
@@ -2603,7 +2598,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, [controlHeaders, stopBotForSessionLoss, stopBotSessionHeartbeat]);
 
   const startBot = async () => {
-    if (isActive) return;
+    if (isActiveRef.current) return;
     if (!(await claimBotSessionLock())) return;
 
     const chan = process.env.NEXT_PUBLIC_TWITCH_CHANNEL!;
@@ -2813,11 +2808,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       clientRef.current = client;
       isActiveRef.current = true;
       setIsActive(true);
-      try {
-        localStorage.setItem(AUTO_RESUME_STORAGE_KEY, '1');
-      } catch {
-        /* ignore */
-      }
       startBotSessionHeartbeat();
       const opener = `Elroy initiated. ${randomCannabisFact()}`;
       rememberElroyOutbound(opener);
@@ -2864,29 +2854,28 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, [controlHeaders]);
 
   useEffect(() => {
-    if (!controlSecretReady) return;
-
-    const shouldAutoStart =
-      searchParams.get('autostart') === 'true'
-      || (typeof window !== 'undefined' && localStorage.getItem(AUTO_RESUME_STORAGE_KEY) === '1');
-    if (!shouldAutoStart) return;
-
-    const needsPostUpdateCheck =
-      typeof window !== 'undefined'
-      && sessionStorage.getItem(POST_UPDATE_DIAGNOSTICS_KEY) === '1';
-
-    if (needsPostUpdateCheck) {
-      sessionStorage.removeItem(POST_UPDATE_DIAGNOSTICS_KEY);
-      setPostUpdateCheck(true);
-      void runDiagnostics({ afterDeploy: true }).finally(() => {
+    if (!controlSecretReady || (overlayAuthStatus !== 'ok' && overlayAuthStatus !== 'open')) return;
+    let cancelled = false;
+    const connect = async () => {
+      if (cancelled || startupStoppedRef.current || isActiveRef.current) return;
+      if (sessionStorage.getItem(POST_UPDATE_DIAGNOSTICS_KEY) === '1') {
+        sessionStorage.removeItem(POST_UPDATE_DIAGNOSTICS_KEY);
+        setPostUpdateCheck(true);
+        await runDiagnostics({ afterDeploy: true });
         setPostUpdateCheck(false);
-        void startBot();
-      });
-      return;
-    }
-
-    void startBot();
-  }, [controlSecretReady, searchParams, runDiagnostics]);
+      }
+      if (cancelled || startupStoppedRef.current) return;
+      await startBot();
+      if (!cancelled && !startupStoppedRef.current && !isActiveRef.current) {
+        timer = window.setTimeout(connect, 30_000);
+      }
+    };
+    let timer = window.setTimeout(connect, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [controlSecretReady, overlayAuthStatus, runDiagnostics]);
   return (
     <div style={{ height: '100vh', padding: '60px', color: 'white', backgroundColor: 'transparent', fontFamily: 'sans-serif' }}>
       {showWidgets && isActive ? (
@@ -2964,7 +2953,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%' }}>
         {!isActive ? (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
-            <button onClick={startBot} style={{ padding: '40px 80px', background: '#9146FF', borderRadius: '20px', fontSize: '40px', fontWeight: 'bold', color: 'white', cursor: 'pointer' }}>IGNITE BONG</button>
             {botBlockReason ? (
               <div style={{ maxWidth: '520px', textAlign: 'center', color: '#FFB4B4', fontSize: '18px', lineHeight: 1.4 }}>
                 {botBlockReason}

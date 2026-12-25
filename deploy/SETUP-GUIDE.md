@@ -259,7 +259,7 @@ If `curl` fails with a certificate error, wait 30 seconds and try again. Caddy i
     - `?hud=off` hides the diagnostics box on stream. Leave it off while you're setting up.
     - Add `&widgets=off` if you don't want the trivia, table and now-playing cards.
 3. **Width 1920, Height 1080**.
-4. Right-click the source → **Interact** → click **IGNITE BONG** once. After that, it auto-starts.
+4. Elroy connects automatically when OBS loads the authorized browser source, including before going live.
 
 ## Part 13: First-run checklist
 
