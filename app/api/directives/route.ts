@@ -38,8 +38,6 @@ export async function POST(request: Request) {
       kind?: DirectiveKind;
       text?: string;
       id?: string;
-      chatOnly?: boolean;
-      forceVoice?: boolean;
     };
 
     if (body.action === 'consume-next') {
@@ -62,10 +60,7 @@ export async function POST(request: Request) {
         return Response.json({ error: 'invalid kind' }, { status: 400 });
       }
 
-      const directive = await addDirective(kind, text, {
-        chatOnly: body.chatOnly,
-        forceVoice: body.forceVoice,
-      });
+      const directive = await addDirective(kind, text);
       if (!directive) {
         return Response.json({ error: 'text required' }, { status: 400 });
       }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Print a day's stream transcript (host speech + everything Elroy posted).
+# Print a day's Elroy chat log. Older logs may include host transcripts.
 #   sh scripts/transcript.sh              → today
 #   sh scripts/transcript.sh 2026-09-29   → a specific day
 #   sh scripts/transcript.sh --from-logs  → tonight's host lines recovered from the listener log

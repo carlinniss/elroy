@@ -5,7 +5,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  * id here without a handler (or a handler without a docs entry) is a compile error.
  */
 export type BotCommandId =
-  | 'aboutme' | 'quota' | 'commands'
+  | 'aboutme' | 'commands'
   | 'trivia' | 'leaderboard'
   | 'chips' | 'bjtop' | 'loan' | 'debt' | 'give' | 'season'
   | 'bj' | 'bet' | 'hit' | 'stand' | 'double' | 'table' | 'dare' | 'bjstop'
@@ -13,7 +13,7 @@ export type BotCommandId =
   | 'pick3' | 'pick4' | 'p3bet' | 'p4bet' | 'p3table' | 'p4table' | 'p3stop' | 'p4stop'
   | 'stream' | 'np'
   | 'sr' | 'queue' | 'wrongsong' | 'srremove' | 'skip' | 'srclear'
-  | 'clip' | 'poll' | 'ding' | 'captions' | 'voice' | 'volume' | 'elroyoff';
+  | 'clip' | 'poll' | 'elroyoff';
 
 export type BotCommand = {
   /** Omit only for documentation rows that aren't typed commands (e.g. "Mention Elroy"). */
@@ -38,20 +38,16 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
   {
     id: 'elroy',
     title: 'Talk to Elroy',
-    summary: 'Say his name in chat — Elroy is listening and will respond. Voice plays when quota and settings allow.',
+    summary: 'Mention Elroy in Twitch chat to get a reply.',
     commands: [
       {
         command: 'Mention Elroy',
-        description: 'Any time you mention Elroy in chat, he responds (voice too when enabled). Ask about the stream title, game, or Spotify.',
+        description: 'Ask Elroy in Twitch chat about the stream title, game, or Spotify.',
         example: 'Elroy what game are we on?',
       },
       {
         id: 'aboutme', command: '!aboutme',
         description: 'Elroy tells you what he remembers — trivia wins, subs, mentions, follow tenure.',
-      },
-      {
-        id: 'quota', command: '!quota',
-        description: 'Show remaining ElevenLabs voice character quota.',
       },
       {
         id: 'commands', command: '!commands',
@@ -214,22 +210,13 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         audience: 'mod',
         example: '!poll Best strain? | OG Kush | Blue Dream',
       },
-      { id: 'ding', command: '!ding', aliases: ['!gong'], description: 'Toggle bong rip before voice.', audience: 'mod' },
-      { id: 'captions', command: '!captions', aliases: ['!cc'], description: 'Turn the on-screen captions on or off.', audience: 'mod', example: '!captions off · !captions on' },
-      { id: 'voice', command: '!voice', description: 'Toggle voice on/off (chat stays on).', audience: 'mod' },
-      {
-        id: 'volume', command: '!volume',
-        description: 'Read or set playback volume.',
-        audience: 'mod',
-        example: '!volume · !volume 50 · !volume +10',
-      },
       { id: 'elroyoff', command: '!elroyoff', description: 'Disconnect Elroy from chat.', audience: 'mod' },
     ],
   },
 ];
 
 /** Commands mods/broadcaster can still run while a "Shut Elroy Up" full mute is active. */
-export const COMMANDS_ALLOWED_WHILE_MUTED = new Set<BotCommandId>(['ding', 'captions', 'voice', 'volume', 'elroyoff']);
+export const COMMANDS_ALLOWED_WHILE_MUTED = new Set<BotCommandId>(['elroyoff']);
 
 const COMMAND_LOOKUP: Map<string, BotCommandId> = (() => {
   const map = new Map<string, BotCommandId>();

@@ -2,8 +2,6 @@ import {
   ackBotControlCommands,
   getBotControls,
   queueBotControlCommand,
-  updateBotControls,
-  type BotControlsSettings,
 } from '@/lib/bot-controls';
 import { isControlAuthorized } from '@/lib/control-auth';
 
@@ -32,7 +30,6 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json() as {
-      settings?: BotControlsSettings;
       command?: 'disconnect';
       action?: 'ack';
       commandIds?: string[];
@@ -50,12 +47,7 @@ export async function POST(request: Request) {
       return Response.json(snapshot);
     }
 
-    if (body.settings && typeof body.settings === 'object') {
-      const snapshot = await updateBotControls(body.settings);
-      return Response.json(snapshot);
-    }
-
-    return Response.json({ error: 'settings, command, or action required' }, { status: 400 });
+    return Response.json({ error: 'command or action required' }, { status: 400 });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Controls update failed';
     return Response.json({ error: message }, { status: 500 });

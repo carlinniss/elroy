@@ -29,7 +29,17 @@ describe('parseChatCommand', () => {
     }
   });
 
-  it('only lets production toggles through a full mute', () => {
-    expect([...COMMANDS_ALLOWED_WHILE_MUTED].sort()).toEqual(['captions', 'ding', 'elroyoff', 'voice', 'volume']);
+  it('hides and ignores voice commands and their aliases in chat-only mode', () => {
+    const commands = BOT_COMMAND_SECTIONS.flatMap((section) =>
+      section.commands.flatMap((command) => [command.command, ...(command.aliases ?? [])]),
+    );
+    for (const trigger of ['!quota', '!ding', '!gong', '!captions', '!cc', '!voice', '!volume']) {
+      expect(commands).not.toContain(trigger);
+      expect(parseChatCommand(trigger)).toBeNull();
+    }
+  });
+
+  it('only lets disconnect through a full mute', () => {
+    expect([...COMMANDS_ALLOWED_WHILE_MUTED]).toEqual(['elroyoff']);
   });
 });

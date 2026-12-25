@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { DirectiveKind, LiveDirective } from '@/lib/live-directives';
 import type { BotControlsSnapshot } from '@/lib/bot-controls';
 import { BOT_COMMAND_SECTIONS } from '@/lib/bot-commands';
-import { describeVoiceQuotaTier, parseVoicePace, voiceQuotaTierFromRemaining } from '@/lib/voice-quota';
 
 const SECRET_STORAGE_KEY = 'elroy-control-secret';
 
@@ -18,18 +17,6 @@ type DirectiveSnapshot = {
 
 type AuthState = 'checking' | 'authorized' | 'missing' | 'unauthorized';
 
-type QuotaSnapshot = {
-  remaining: number;
-  resetDate?: string;
-  label: string;
-  tier: string;
-  error?: boolean;
-  subscriptionStatus?: string;
-  voiceBlocked?: boolean;
-};
-
-const QUOTA_POLL_MS = 2 * 60_000;
-const CONTROLS_POLL_MS = 12_000;
 const CONTROL_PANEL_ACTOR = 'control-panel';
 
 const MOD_COMMAND_SECTION = BOT_COMMAND_SECTIONS.find((section) => section.id === 'mod');
@@ -54,8 +41,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
   const [authState, setAuthState] = useState<AuthState>('checking');
   const [text, setText] = useState('');
   const [kind, setKind] = useState<DirectiveKind>('sticky');
-  const [chatOnly, setChatOnly] = useState(false);
-  const [forceVoice, setForceVoice] = useState(false);
   const [directives, setDirectives] = useState<DirectiveSnapshot>({ sticky: [], next: [], push: [] });
   const [status, setStatus] = useState('Enter your control secret to start.');
   const [busy, setBusy] = useState(false);
@@ -65,13 +50,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     playing?: boolean;
     track?: { name: string; artists: string[] } | null;
   } | null>(null);
-  const [quotaStatus, setQuotaStatus] = useState<QuotaSnapshot | null>(null);
-  const [botControls, setBotControls] = useState({
-    voiceEnabled: true,
-    dingEnabled: true,
-    captionsEnabled: true,
-    volume: 85,
-  });
   const [pollTitle, setPollTitle] = useState('');
   const [pollChoices, setPollChoices] = useState(['', '']);
 
@@ -176,124 +154,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     return () => clearInterval(timer);
   }, [authState, refreshSpotify]);
 
-  const refreshQuota = useCallback(async () => {
-    if (!savedSecret) return;
-    try {
-      const res = await fetch(`/api/quota?t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: authHeaders(savedSecret),
-      });
-      const data = await res.json() as {
-        remaining?: number;
-        resetDate?: string;
-        error?: boolean;
-        subscriptionStatus?: string;
-        voiceBlocked?: boolean;
-        voiceBlockReason?: string;
-      };
-      if (!res.ok || data.error) {
-        setQuotaStatus({
-          remaining: 0,
-          label: 'Quota lookup failed — check ELEVENLABS_API_KEY in Vercel.',
-          tier: 'error',
-          error: true,
-        });
-        return;
-      }
-      const remaining = Number(data.remaining) || 0;
-      const tier = voiceQuotaTierFromRemaining(remaining, parseVoicePace((data as { voicePace?: string }).voicePace));
-      const voiceBlocked = data.voiceBlocked === true;
-      setQuotaStatus({
-        remaining,
-        resetDate: data.resetDate,
-        label: voiceBlocked
-          ? (data.voiceBlockReason || `Subscription ${data.subscriptionStatus || 'blocked'} — TTS disabled`)
-          : describeVoiceQuotaTier(tier, remaining),
-        tier: voiceBlocked ? 'depleted' : tier.tier,
-        subscriptionStatus: data.subscriptionStatus,
-        voiceBlocked,
-      });
-    } catch {
-      setQuotaStatus({
-        remaining: 0,
-        label: 'Could not reach quota API.',
-        tier: 'error',
-        error: true,
-      });
-    }
-  }, [savedSecret]);
-
-  useEffect(() => {
-    if (authState !== 'authorized') return;
-    void refreshQuota();
-    const timer = setInterval(() => { void refreshQuota(); }, QUOTA_POLL_MS);
-    return () => clearInterval(timer);
-  }, [authState, refreshQuota]);
-
-  const applyBotControlsSnapshot = useCallback((snapshot: BotControlsSnapshot) => {
-    setBotControls({
-      voiceEnabled: snapshot.settings.voiceEnabled ?? true,
-      dingEnabled: snapshot.settings.dingEnabled ?? true,
-      captionsEnabled: snapshot.settings.captionsEnabled ?? true,
-      volume: Math.round((snapshot.settings.volume ?? 0.85) * 100),
-    });
-  }, []);
-
-  const refreshBotControls = useCallback(async () => {
-    if (!savedSecret) return;
-    try {
-      const res = await fetch(`/api/bot/controls?t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: authHeaders(savedSecret),
-      });
-      if (!res.ok) return;
-      applyBotControlsSnapshot(await res.json() as BotControlsSnapshot);
-    } catch {
-      /* ignore */
-    }
-  }, [applyBotControlsSnapshot, savedSecret]);
-
-  useEffect(() => {
-    if (authState !== 'authorized') return;
-    void refreshBotControls();
-    const timer = setInterval(() => { void refreshBotControls(); }, CONTROLS_POLL_MS);
-    return () => clearInterval(timer);
-  }, [authState, refreshBotControls]);
-
-  const patchBotControls = useCallback(async (
-    settings: Partial<{ voiceEnabled: boolean; dingEnabled: boolean; captionsEnabled: boolean; volume: number }>,
-  ) => {
-    if (!savedSecret) return false;
-    setBusy(true);
-    try {
-      const payload: Record<string, boolean | number> = {};
-      if (typeof settings.voiceEnabled === 'boolean') payload.voiceEnabled = settings.voiceEnabled;
-      if (typeof settings.dingEnabled === 'boolean') payload.dingEnabled = settings.dingEnabled;
-      if (typeof settings.captionsEnabled === 'boolean') payload.captionsEnabled = settings.captionsEnabled;
-      if (typeof settings.volume === 'number') {
-        payload.volume = Math.min(1, Math.max(0, settings.volume / 100));
-      }
-      const res = await fetch('/api/bot/controls', {
-        method: 'POST',
-        headers: authHeaders(savedSecret),
-        body: JSON.stringify({ settings: payload }),
-      });
-      const data = await res.json() as BotControlsSnapshot & { error?: string };
-      if (!res.ok) {
-        setStatus(data.error || 'Bot controls update failed');
-        return false;
-      }
-      applyBotControlsSnapshot(data);
-      setStatus('Bot controls updated — overlay applies within ~12s.');
-      return true;
-    } catch {
-      setStatus('Could not update bot controls');
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, [applyBotControlsSnapshot, savedSecret]);
-
   const queueBotDisconnect = useCallback(async () => {
     if (!savedSecret) return;
     if (!window.confirm('Disconnect Elroy from chat? (Same as !elroyoff)')) return;
@@ -309,14 +169,13 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
         setStatus(data.error || 'Disconnect command failed');
         return;
       }
-      applyBotControlsSnapshot(data);
       setStatus('Disconnect queued — overlay should stop within ~12s.');
     } catch {
       setStatus('Could not queue disconnect');
     } finally {
       setBusy(false);
     }
-  }, [applyBotControlsSnapshot, savedSecret]);
+  }, [savedSecret]);
 
   const createClip = useCallback(async () => {
     if (!savedSecret) return;
@@ -459,8 +318,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
           action: 'add',
           kind,
           text: trimmed,
-          chatOnly: kind === 'push' ? chatOnly : undefined,
-          forceVoice: kind === 'push' ? forceVoice : undefined,
         }),
       });
       const data = await res.json() as { error?: string };
@@ -608,44 +465,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
         ))}
       </nav>
 
-      <section style={quotaPanelStyle(quotaStatus?.tier, quotaStatus?.error)}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-          <h2 style={{ ...headingStyle, marginBottom: 0 }}>Voice quota</h2>
-          <button
-            type="button"
-            onClick={() => { void refreshQuota(); }}
-            disabled={busy || !savedSecret}
-            style={ghostButtonStyle}
-          >
-            Refresh
-          </button>
-        </div>
-        {!quotaStatus ? (
-          <p style={{ ...hintStyle, marginTop: '10px', marginBottom: 0 }}>Loading ElevenLabs quota…</p>
-        ) : quotaStatus.error ? (
-          <p style={{ ...warnStyle, marginTop: '10px', marginBottom: 0 }}>{quotaStatus.label}</p>
-        ) : (
-          <>
-            <p style={quotaNumberStyle(quotaStatus.tier)}>
-              {quotaStatus.remaining.toLocaleString()} characters left
-              {quotaStatus.subscriptionStatus && quotaStatus.subscriptionStatus !== 'active' ? (
-                <span style={{ display: 'block', fontSize: '14px', fontWeight: 600, color: '#fca5a5', marginTop: '4px' }}>
-                  Subscription: {quotaStatus.subscriptionStatus.replace(/_/g, ' ')}
-                </span>
-              ) : null}
-            </p>
-            <p style={{ ...hintStyle, marginBottom: quotaStatus.resetDate ? '6px' : 0 }}>
-              {quotaStatus.label}
-            </p>
-            {quotaStatus.resetDate ? (
-              <p style={{ ...hintStyle, marginBottom: 0, fontSize: '13px' }}>
-                Resets {quotaStatus.resetDate}
-              </p>
-            ) : null}
-          </>
-        )}
-      </section>
-
       {tab === 'setup' && (
         <section style={panelStyle}>
           <h2 style={headingStyle}>Access secret</h2>
@@ -712,18 +531,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
               rows={3}
               style={{ ...inputStyle, width: '100%', resize: 'vertical', boxSizing: 'border-box' }}
             />
-            {kind === 'push' && (
-              <div style={{ ...rowStyle, marginTop: '10px' }}>
-                <label style={labelStyle}>
-                  <input type="checkbox" checked={chatOnly} onChange={(e) => setChatOnly(e.target.checked)} />
-                  Chat only
-                </label>
-                <label style={labelStyle}>
-                  <input type="checkbox" checked={forceVoice} onChange={(e) => setForceVoice(e.target.checked)} />
-                  Force voice
-                </label>
-              </div>
-            )}
             <button
               type="button"
               onClick={() => { void addDirective(); }}
@@ -786,75 +593,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
 
       {tab === 'bot' && (
         <>
-          <section style={panelStyle}>
-            <h2 style={headingStyle}>Audio & voice</h2>
-            <p style={hintStyle}>
-              Same as <code style={codeStyle}>!voice</code>, <code style={codeStyle}>!ding</code>, and{' '}
-              <code style={codeStyle}>!volume</code> in chat. Changes apply on the OBS overlay within ~12s.
-            </p>
-            <div style={controlGridStyle}>
-              <div style={controlRowStyle}>
-                <span style={controlLabelStyle}>Voice (TTS)</span>
-                <button
-                  type="button"
-                  disabled={busy || !savedSecret}
-                  style={toggleButtonStyle(botControls.voiceEnabled)}
-                  onClick={() => {
-                    void patchBotControls({ voiceEnabled: !botControls.voiceEnabled });
-                  }}
-                >
-                  {botControls.voiceEnabled ? 'On' : 'Off'}
-                </button>
-              </div>
-              <div style={controlRowStyle}>
-                <span style={controlLabelStyle}>Bong ding</span>
-                <button
-                  type="button"
-                  disabled={busy || !savedSecret}
-                  style={toggleButtonStyle(botControls.dingEnabled)}
-                  onClick={() => {
-                    void patchBotControls({ dingEnabled: !botControls.dingEnabled });
-                  }}
-                >
-                  {botControls.dingEnabled ? 'On' : 'Off'}
-                </button>
-              </div>
-              <div style={controlRowStyle}>
-                <span style={controlLabelStyle}>On-screen captions</span>
-                <button
-                  type="button"
-                  disabled={busy || !savedSecret}
-                  style={toggleButtonStyle(botControls.captionsEnabled)}
-                  onClick={() => {
-                    void patchBotControls({ captionsEnabled: !botControls.captionsEnabled });
-                  }}
-                >
-                  {botControls.captionsEnabled ? 'On' : 'Off'}
-                </button>
-              </div>
-              <div style={{ ...controlRowStyle, alignItems: 'center' }}>
-                <span style={controlLabelStyle}>Volume ({botControls.volume}%)</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={botControls.volume}
-                  disabled={busy || !savedSecret}
-                  onChange={(e) => {
-                    setBotControls((prev) => ({ ...prev, volume: Number(e.target.value) }));
-                  }}
-                  onMouseUp={(e) => {
-                    void patchBotControls({ volume: Number((e.target as HTMLInputElement).value) });
-                  }}
-                  onTouchEnd={(e) => {
-                    void patchBotControls({ volume: Number((e.target as HTMLInputElement).value) });
-                  }}
-                  style={{ flex: 1, minWidth: '140px' }}
-                />
-              </div>
-            </div>
-          </section>
-
           <section style={panelStyle}>
             <h2 style={headingStyle}>Session</h2>
             <p style={hintStyle}>Same as <code style={codeStyle}>!elroyoff</code> — disconnects the overlay bot.</p>
@@ -1344,35 +1082,7 @@ const footerStyle: React.CSSProperties = {
   lineHeight: 1.45,
 };
 
-function quotaPanelStyle(tier?: string, error?: boolean): React.CSSProperties {
-  const border =
-    error || tier === 'depleted' || tier === 'critical'
-      ? 'rgba(252, 165, 165, 0.45)'
-      : tier === 'low' || tier === 'moderate'
-        ? 'rgba(252, 211, 77, 0.45)'
-        : 'rgba(134, 239, 172, 0.35)';
-  return {
-    ...panelStyle,
-    borderColor: border,
-    marginBottom: '14px',
-  };
-}
 
-function quotaNumberStyle(tier: string): React.CSSProperties {
-  const color =
-    tier === 'depleted' || tier === 'critical'
-      ? '#fca5a5'
-      : tier === 'low' || tier === 'moderate'
-        ? '#fcd34d'
-        : '#86efac';
-  return {
-    margin: '10px 0 6px',
-    fontSize: '22px',
-    fontWeight: 700,
-    color,
-    lineHeight: 1.2,
-  };
-}
 
 const controlGridStyle: React.CSSProperties = {
   display: 'flex',

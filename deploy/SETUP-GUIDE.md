@@ -18,8 +18,7 @@ Everything needed to get Elroy running on a VPS with Docker: every key, where to
 | 4 | Bot account + bot token | A second Twitch account + Twitch CLI | Free |
 | 5 | Broadcaster token | Your DTLDabs account + Twitch CLI | Free |
 | 6 | Gemini API key (the brain) | aistudio.google.com | Free tier / pay-as-you-go |
-| 7 | ElevenLabs API key + Voice ID | elevenlabs.io | Subscription |
-| 8 | OpenAI API key (hearing the host, optional) | platform.openai.com | Pay-as-you-go |
+| 8 | OpenAI chat brain (optional) | platform.openai.com | Pay-as-you-go |
 | 9 | Spotify app (optional) | developer.spotify.com | Free |
 | 10 | Channel-point rewards (optional) | Twitch Creator Dashboard | Free |
 
@@ -118,7 +117,7 @@ Paste the **Client ID** and **Client Secret** from step 3 when it asks.
 
 ## Part 4: Bot account + bot token
 
-Elroy should post from his **own** Twitch account, not yours. That's cleaner in chat and avoids Elroy replying to himself.
+Use a separate Twitch account for Elroy to post in DTLDabs chat.
 
 1. **Create the account.** Open a private or incognito window, sign up at twitch.tv as `ElroyBot` (or any name you like), and verify its email. Set up two-factor authentication too; Twitch needs it for some chat features.
 2. **Make it a mod.** In your own chat, type `/mod ElroyBot`. Elroy needs mod for announcements, shoutouts, clips and auto-bans.
@@ -136,7 +135,7 @@ TWITCH_BOT_OAUTH_TOKEN=<User Access Token>
 TWITCH_BOT_USERNAME=elroybot
 ```
 
-`TWITCH_BOT_USERNAME` is optional: the bot's login name in lowercase. If it's set, Elroy refuses to post when the token belongs to a different account, which catches pasting the wrong token. Save the refresh token somewhere private; see "Token expiry" below.
+`TWITCH_BOT_USERNAME` is optional: the bot's login name in lowercase. Elroy checks that the bot token belongs to that account. If the bot token fails, the chat sender can still fall back to the broadcaster token. Save the refresh token somewhere private; see "Token expiry" below.
 
 ---
 
@@ -193,35 +192,9 @@ Put the new access token in `.env`, then restart the app on the server (`docker 
 
 ---
 
-## Part 7: ElevenLabs (Elroy's voice)
+## Part 8: OpenAI chat brain (optional)
 
-### API key
-1. Log in at **https://elevenlabs.io**.
-2. Open the left sidebar → **Developers** (or your profile menu) → **API Keys** → **Create API Key**.
-3. If it asks about permissions, allow at least:
-    - **Text to Speech**, for his voice
-    - **User → Read**, for the quota display and pacing
-    - **Sound Effects**, for generated SFX
-4. Copy the key. It's shown once. **→ `.env`:** `ELEVENLABS_API_KEY=`
-
-### Voice ID
-1. Go to **Voices** (My Voices / Voice Library) and pick Elroy's voice.
-2. Open the voice's **⋯** menu and choose **Copy voice ID**. It's a string like `pNInz6obpgDQGcFmaJgB`.
-3. **→ `.env`:** `ELEVENLABS_VOICE_ID=`
-
-> Voice uses your plan's character quota. Elroy watches the quota and slows down his talking as it runs low (`!quota` shows what's left). If billing fails, voice turns off and chat keeps working.
-
----
-
-## Part 8: OpenAI key (hearing the host, optional)
-
-This is only needed if you want Elroy to understand what you say out loud ("hey Elroy…"). Without it, the listener still knows when you're talking, so he won't speak over you.
-
-1. Go to **https://platform.openai.com/api-keys** and click **Create new secret key**.
-2. Go to **Settings → Billing** and add a few dollars of credit. Transcription is inexpensive, but the key won't work without credit.
-3. **→ `.env`:** `OPENAI_API_KEY=`
-
-To turn transcription off, set `LISTEN_TRANSCRIBE=false`.
+Set **OPENAI_API_KEY** to use OpenAI as the fallback when Gemini fails. Set **ELROY_BRAIN=openai** to use OpenAI first.
 
 ---
 
@@ -285,43 +258,8 @@ If `curl` fails with a certificate error, wait 30 seconds and try again. Caddy i
 2. **URL:** `https://elroy.yourdomain.com/embed/<ELROY_CONTROL_SECRET>?hud=off`
     - `?hud=off` hides the diagnostics box on stream. Leave it off while you're setting up.
     - Add `&widgets=off` if you don't want the trivia, table and now-playing cards.
-3. **Width 1920, Height 1080**, and check **Control audio via OBS**.
+3. **Width 1920, Height 1080**.
 4. Right-click the source → **Interact** → click **IGNITE BONG** once. After that, it auto-starts.
-5. You no longer need the `/studio` page in Edge. The server's listener hears the stream on its own once you go live.
-
-### Lower-delay listening (optional)
-The default listener hears the stream through Twitch, a few seconds behind live. For near real-time, send OBS audio straight to the server:
-
-1. **`.env`:** `LISTEN_SOURCE=srt://0.0.0.0:9000?mode=listener`, and open **9000/UDP** in the firewall. Run `docker compose up -d`.
-2. In OBS, go to **Settings → Output → Output Mode: Advanced → Recording**:
-    - Type: **Custom Output (FFmpeg)**
-    - FFmpeg Output Type: **Output to URL**
-    - URL: `srt://YOUR_SERVER_IP:9000?mode=caller`
-    - Container: **mpegts**
-    - Audio encoder: **aac**, 96 kbps
-3. Click **Start Recording** when you go live. This uses OBS's recording slot, so you can't record locally at the same time.
-
----
-
-### Voice pacing and "stop talking when I talk"
-
-Two `.env` settings control how much Elroy speaks:
-
-| Setting | What it does |
-| --- | --- |
-| `ELROY_VOICE_PACE=liberal` | Talks about 3× more often, in shorter 1–2 sentence lines. At 100k+ credits that's voice roughly every 20 seconds, celebrations every ~8 seconds, and more unprompted chatter. As the ElevenLabs balance drops he slows down on his own, and voice stops completely under 1,000 characters. |
-| `ELROY_VOICE_BARGE_IN=true` | If you start talking while Elroy is mid-sentence, he fades out within about half a second. |
-
-Even without barge-in, Elroy always **waits for you to finish talking before he starts**. That just needs the listener running.
-
-**Barge-in needs the listener to hear your mic alone.** The default Twitch listener hears the whole stream: game audio, music, and Elroy's own voice. With barge-in on, it would cut Elroy off with his own voice. So turn barge-in on only after this setup:
-
-1. Use the SRT option above (`LISTEN_SOURCE=srt://0.0.0.0:9000?mode=listener`).
-2. In OBS, go to **Edit → Advanced Audio Properties**. On your **Mic/Aux** row, tick track **2**. On **every other source** (game, desktop audio, music, and the Elroy browser source), untick track **2**.
-3. In **Settings → Output → Recording** (the custom FFmpeg output), select **Audio Track 2** only.
-4. `.env`: `ELROY_VOICE_BARGE_IN=true`, then `docker compose up -d`.
-
-As a bonus, the "hey Elroy" transcripts get cleaner too, because the listener only hears you.
 
 ## Part 13: First-run checklist
 
@@ -331,9 +269,6 @@ With the HUD visible (no `?hud=off`), the status box should show:
 | --- | --- | --- |
 | Brain | ✅ | Gemini key or billing (Part 6) |
 | Twitch | ✅ elroybot | Bot token or scopes (Part 4), or an expired token |
-| Voice | ✅ | ElevenLabs key, voice ID or billing (Part 7) |
-| Sound | ✅ | Rebuild: `docker compose up -d --build` |
-| Quota | a number | ElevenLabs key missing the "User → Read" permission |
 | Overlay authorized | (path) | The OBS URL secret doesn't match `ELROY_CONTROL_SECRET` |
 
 Then test in chat:
@@ -342,7 +277,7 @@ Then test in chat:
 - `!commands` → posts the command page link
 - `!chips` → shows 1000
 - Go live → he opens with "I AM ALIVE!"
-- Get a friend to follow or raid → alert plus shoutout. If nothing happens, check `docker compose logs app | grep -i eventsub`.
+- Get a friend to follow or raid → a chat shoutout. If nothing happens, check `docker compose logs app | grep -i eventsub`.
 
 ---
 
@@ -364,14 +299,8 @@ Then test in chat:
 | `TWITCH_EVENTSUB_CALLBACK` | No | Leave blank on Docker |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | Part 6 |
 | `GOOGLE_GENERATIVE_AI_MODEL` | No | Leave blank |
-| `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID` | Yes | Part 7 |
 | `SYSTEM_PROMPT` | No | Custom Elroy persona text; blank uses the built-in one |
 | `OPENAI_API_KEY` | Optional | Part 8 |
-| `OPENAI_TRANSCRIPTION_MODEL` | No | Leave blank |
-| `LISTEN_SOURCE` | No | `twitch` (default) or the SRT URL (Part 12) |
-| `LISTEN_TRANSCRIBE` | No | `true` / `false` |
-| `ELROY_VOICE_PACE` | No | `liberal` / `normal` / `conservative` (Part 12) |
-| `ELROY_VOICE_BARGE_IN` | No | `true` only with a mic-only listener feed (Part 12) |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Optional | Part 9 |
 | `SPOTIFY_REDIRECT_URI` | No | Leave blank on Docker |
 | `ELROY_REWARD_ROAST_ID` / `ELROY_REWARD_ASK_ID` | No | Part 10, only if auto-detect fails |

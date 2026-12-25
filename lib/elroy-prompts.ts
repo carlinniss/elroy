@@ -9,7 +9,6 @@ export type ElroyPromptContext = {
   streamer: string;
   checkinWindowMs: number;
   recentChat: () => PromptChatLine[];
-  hostSpeech: () => Array<{ text: string }>;
   streamMetadataLine: () => string;
   sampleSessionChat: (maxLines?: number) => PromptChatLine[];
   streamStartedAt: () => number | null;
@@ -18,28 +17,11 @@ export type ElroyPromptContext = {
 export function createElroyPromptBuilders(ctx: ElroyPromptContext) {
   const buildChatAwarePrompt = () => {
     const recent = ctx.recentChat().slice(0, 8);
-    const hostLines = ctx.hostSpeech().slice(-4)
-      .map((entry) => `- Host: ${entry.text}`)
-      .join('\n');
     if (!recent.length) {
-      return hostLines
-        ? `No one is chatting much right now, but ${ctx.streamer} was just saying:\n${hostLines}\nDrop a short OG check-in about that stream moment — do not welcome or greet anyone by name.`
-        : `No one is chatting yet. Drop a short OG check-in about ${ctx.streamer}'s stream vibe — do not welcome or greet anyone by name.`;
+      return 'Drop a short check-in for Twitch chat without greeting anyone by name.';
     }
     const lines = recent.map((entry) => `- ${entry.user}: ${entry.text}`).join("\n");
-    return `Use the recent Twitch chat and ${ctx.streamer}'s host speech for a topical comment (2-3 sentences). Reference the vibe from:\n${lines}${hostLines ? `\n\nRecent ${ctx.streamer} speech:\n${hostLines}` : ''}${ctx.streamMetadataLine() ? `\nStream context: ${ctx.streamMetadataLine()}` : ''}\nDo not greet, welcome, or say hello to anyone by @username. Comment on topics only — never welcome newcomers. Do not force a rhyme.`;
-  };
-
-  const buildHostAwarePrompt = (hostLine: string) => {
-    const recentChat = ctx.recentChat().slice(0, 8);
-    const chatLines = recentChat.length
-      ? recentChat.map((entry) => `- ${entry.user}: ${entry.text}`).join('\n')
-      : '(chat is quiet right now)';
-    const hostLines = ctx.hostSpeech().slice(-4)
-      .map((entry) => `- Host: ${entry.text}`)
-      .join('\n') || `- Host: ${hostLine}`;
-
-    return `${ctx.streamer}, the host, just said this on stream: "${hostLine}"\n\nRecent ${ctx.streamer} speech:\n${hostLines}\n\nRecent Twitch chat:\n${chatLines}${ctx.streamMetadataLine() ? `\n\nStream context: ${ctx.streamMetadataLine()}` : ''}\n\nWrite one appropriate Elroy response that fits both ${ctx.streamer} and chat context. If ${ctx.streamer} gave Elroy a clear command, follow it. If it was just a mention, give a brief relevant comment back. Do not invent facts; do not greet or welcome chatters.`;
+    return `Use the recent Twitch chat for a topical comment (2-3 sentences). Reference the vibe from:\n${lines}${ctx.streamMetadataLine() ? `\nStream context: ${ctx.streamMetadataLine()}` : ''}\nDo not greet, welcome, or say hello to anyone by @username. Comment on topics only — never welcome newcomers. Do not force a rhyme.`;
   };
 
   const buildMentionPrompt = (user: string, message: string, isHost = false) => {
@@ -114,11 +96,11 @@ export function createElroyPromptBuilders(ctx: ElroyPromptContext) {
   const buildStreamGreetingPrompt = (viewerCount: number | null, cannabisFact: string) => {
     const viewers = viewerCount != null ? `About ${viewerCount} viewers are here.` : 'Stream just went live.';
     const meta = ctx.streamMetadataLine();
-    return `${ctx.streamer}'s Twitch stream just went LIVE. ${viewers}${meta ? ` ${meta}` : ''}\n\nGive a hype stream-start greeting with VOICE energy. You MUST open with exactly "I AM ALIVE!" as the first words, then welcome chat and weave in this cannabis fact naturally: "${cannabisFact}"\nKeep it fun, OG, and welcoming.`;
+    return `${ctx.streamer}'s Twitch stream just went LIVE. ${viewers}${meta ? ` ${meta}` : ''}\n\nGive a hype stream-start greeting for Twitch chat. You MUST open with exactly "I AM ALIVE!" as the first words, then welcome chat and weave in this cannabis fact naturally: "${cannabisFact}"\nKeep it fun, OG, and welcoming.`;
   };
 
   const buildStreamGoodbyePrompt = () =>
-    'The Twitch stream just ended. Give a warm, brief goodbye to chat (1-2 sentences). Chat-only, no voice.';
+    'The Twitch stream just ended. Give a warm, brief goodbye to chat (1-2 sentences).';
 
   const buildStreamSummaryPrompt = () => {
     const messages = ctx.sampleSessionChat(120);
@@ -131,15 +113,7 @@ export function createElroyPromptBuilders(ctx: ElroyPromptContext) {
       ? messages.map((entry) => `- ${entry.user}: ${entry.text}`).join('\n')
       : '(very little chat captured this stream)';
     const durationLine = durationMin ? `Stream ran about ${durationMin} minutes.` : '';
-    return `The stream just ended. Write a recap for Twitch chat (chat-only, no voice).\n${durationLine} ${messages.length} messages logged from ~${uniqueChatters} chatters.\n\nChat sample:\n${lines}\n\nTwo or three sentences: a highlight, a shout-out if someone stood out, and thanks. Stay under 450 characters. Only reference usernames/topics above.`;
-  };
-
-  const buildComebackPrompt = (user: string, message: string) => {
-    const recent = ctx.recentChat().slice(0, 6);
-    const context = recent.length
-      ? recent.map((entry) => `- ${entry.user}: ${entry.text}`).join('\n')
-      : '(no other recent lines)';
-    return `You were trying to stay quiet, but chat kept talking about you. ${user} said: "${message}"\n\nRecent chat:\n${context}\n\nSnap back with a funny, crusty call-out — you're annoyed they couldn't let you chill. Roast ${user} by name; keep it playful, not cruel.`;
+    return `The stream just ended. Write a recap for Twitch chat.\n${durationLine} ${messages.length} messages logged from ~${uniqueChatters} chatters.\n\nChat sample:\n${lines}\n\nTwo or three sentences: a highlight, a shout-out if someone stood out, and thanks. Stay under 450 characters. Only reference usernames/topics above.`;
   };
 
   const buildRoastRedeemPrompt = (user: string, message: string) =>
@@ -170,7 +144,6 @@ export function createElroyPromptBuilders(ctx: ElroyPromptContext) {
     buildRoastRedeemPrompt,
     buildAskRedeemPrompt,
     buildChatAwarePrompt,
-    buildHostAwarePrompt,
     buildMentionPrompt,
     buildLRoyRoastPrompt,
     buildTriviaCheatRoastPrompt,
@@ -181,6 +154,5 @@ export function createElroyPromptBuilders(ctx: ElroyPromptContext) {
     buildStreamGreetingPrompt,
     buildStreamGoodbyePrompt,
     buildStreamSummaryPrompt,
-    buildComebackPrompt,
   };
 }

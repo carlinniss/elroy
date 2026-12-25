@@ -17,7 +17,7 @@ export async function POST(request: Request) {
     }
 
     const sent = await sendTwitchChatMessage(message.slice(0, 500));
-    void appendTranscript('elroy', message.slice(0, 500));
+    void appendTranscript(message.slice(0, 500));
     return Response.json({ ok: true, sender_login: sent.login });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Twitch send failed';

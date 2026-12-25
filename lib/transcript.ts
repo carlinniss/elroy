@@ -1,9 +1,8 @@
 /**
- * Per-day stream transcript: what the host says (mic transcripts) and everything Elroy posts.
+ * Per-day log of Elroy's Twitch chat posts.
  * Stored in Redis (kept 60 days) so it survives restarts; download with scripts/transcript.sh.
  */
 import { hasRedisStorage, redisPipeline, redisCommand } from '@/lib/redis-rest';
-import { getStreamerDisplayName } from '@/lib/streamer-name';
 
 const KEY_PREFIX = 'elroy:transcript:';
 const TTL_SECONDS = 60 * 24 * 60 * 60;
@@ -30,12 +29,11 @@ function clock(at: Date) {
   }
 }
 
-export async function appendTranscript(speaker: 'host' | 'elroy', text: string): Promise<void> {
+export async function appendTranscript(text: string): Promise<void> {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return;
   const now = new Date();
-  const who = speaker === 'host' ? getStreamerDisplayName() : 'Elroy';
-  const line = `[${clock(now)}] ${who}: ${clean}`;
+  const line = `[${clock(now)}] Elroy: ${clean}`;
   const key = `${KEY_PREFIX}${transcriptDate(now)}`;
   try {
     if (hasRedisStorage()) {

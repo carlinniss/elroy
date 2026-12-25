@@ -11,3 +11,6 @@ deploy
 *.md
 Dockerfile
 docker-compose.yml
+output/
+tmp/
+TOS-*

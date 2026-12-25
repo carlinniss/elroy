@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { matchesTriviaAnswer } from '@/lib/cannabis-trivia';
 import { clampReplyLength } from '@/lib/chat-reply';
-import { voiceQuotaTierFromRemaining } from '@/lib/voice-quota';
 import { formatViewerBrief, type UserMemoryProfile } from '@/lib/user-memory';
 import { currentSeasonId, formatSeasonName } from '@/lib/trivia-scores';
 import { createElroyPromptBuilders } from '@/lib/elroy-prompts';
@@ -25,17 +24,6 @@ describe('reply clamping', () => {
 
   it('fixes mod lore', () => {
     expect(clampReplyLength('those wrench-wielding mods', 480)).toBe('those sword-wielding mods');
-  });
-});
-
-describe('voice quota tiers', () => {
-  it('turns voice off when empty and loosens as credits grow', () => {
-    expect(voiceQuotaTierFromRemaining(0).voiceAllowed).toBe(false);
-    expect(voiceQuotaTierFromRemaining(3_000).celebrationsVoiceOnly).toBe(true);
-    const low = voiceQuotaTierFromRemaining(20_000);
-    const high = voiceQuotaTierFromRemaining(500_000);
-    expect(high.voiceCooldownMs).toBeLessThan(low.voiceCooldownMs);
-    expect(high.ambientVoice).toBe(true);
   });
 });
 
@@ -77,7 +65,6 @@ describe('prompts', () => {
     streamer: 'DTLDabs',
     checkinWindowMs: 20 * 60_000,
     recentChat: () => [{ user: 'a', text: 'yo', at: Date.now() }],
-    hostSpeech: () => [],
     streamMetadataLine: () => 'Playing: Just Chatting.',
     sampleSessionChat: () => [],
     streamStartedAt: () => null,
@@ -90,20 +77,5 @@ describe('prompts', () => {
 
   it('greets with the required opener', () => {
     expect(builders.buildStreamGreetingPrompt(12, 'fact')).toContain('I AM ALIVE!');
-  });
-});
-
-describe('voice pace', () => {
-  it('liberal talks more often but still respects the credit tiers', async () => {
-    const { voiceQuotaTierFromRemaining, parseVoicePace } = await import('@/lib/voice-quota');
-    const normal = voiceQuotaTierFromRemaining(132_323, 'normal');
-    const liberal = voiceQuotaTierFromRemaining(132_323, 'liberal');
-    expect(liberal.voiceCooldownMs).toBeLessThan(normal.voiceCooldownMs);
-    expect(liberal.voiceCooldownMs).toBeGreaterThanOrEqual(15_000);
-    expect(liberal.ambientVoice).toBe(true);
-    expect(voiceQuotaTierFromRemaining(0, 'liberal').voiceAllowed).toBe(false);
-    expect(voiceQuotaTierFromRemaining(3_000, 'liberal').ambientVoice).toBe(false);
-    expect(parseVoicePace('LIBERAL')).toBe('liberal');
-    expect(parseVoicePace('nonsense')).toBe('normal');
   });
 });

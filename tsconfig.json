@@ -37,7 +37,9 @@
   ],
   "exclude": [
     "node_modules",
+    "output",
     "tests",
+    "tmp",
     "vitest.config.ts"
   ]
 }

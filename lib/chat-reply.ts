@@ -1,5 +1,4 @@
 export const MAX_TWITCH_CHAT_CHARS = 480;
-export const MAX_VOICE_REPLY_CHARS = 480;
 
 /** Fix Gemini hallucinations — Twitch mods have swords, not wrenches. */
 export function sanitizeElroyModLore(text: string): string {

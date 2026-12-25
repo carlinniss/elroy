@@ -13,8 +13,6 @@ export type LiveDirective = {
   text: string;
   kind: DirectiveKind;
   createdAt: number;
-  chatOnly?: boolean;
-  forceVoice?: boolean;
 };
 
 export type DirectiveSnapshot = {
@@ -63,8 +61,6 @@ function parseStore(raw: unknown): DirectiveStore {
         text: trimText(item.text),
         kind,
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
-        chatOnly: item.chatOnly === true,
-        forceVoice: item.forceVoice === true,
       }))
       .filter((item) => item.text.length > 0);
   };
@@ -125,7 +121,6 @@ export async function listDirectives(): Promise<DirectiveSnapshot> {
 export async function addDirective(
   kind: DirectiveKind,
   text: string,
-  opts: { chatOnly?: boolean; forceVoice?: boolean } = {},
 ): Promise<LiveDirective | null> {
   const trimmed = trimText(text);
   if (!trimmed) return null;
@@ -136,8 +131,6 @@ export async function addDirective(
     text: trimmed,
     kind,
     createdAt: Date.now(),
-    chatOnly: opts.chatOnly,
-    forceVoice: opts.forceVoice,
   };
 
   if (kind === 'sticky') {
