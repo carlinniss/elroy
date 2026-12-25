@@ -49,6 +49,12 @@ export type SongRequest = {
 
 export type SongRequestState = {
   enabled: boolean;
+  held?: boolean;
+  pinnedDevice?: string;
+  lastTurn?: Record<string, number>;
+  priorityId?: string;
+  choices?: Record<string, { expires: number; tracks: SpotifyApiTrack[] }>;
+  missed?: SongRequest;
   queue: SongRequest[];
   /** Handed to Spotify's queue; can no longer be removed, only skipped once it plays. */
   pushed: (SongRequest & { pushedAt: number; /** Track that was playing when we handed it off. */ fromTrackId?: string; /** When that track was due to end. */ fromEndsAt?: number }) | null;
@@ -69,6 +75,11 @@ export type SongRequestState = {
 
 export type SongRequestAction =
   | { action: 'request'; username: string; displayName?: string; role: RequesterRole; query: string }
+  | { action: 'pin'; username: string }
+  | { action: 'unpin'; username: string }
+  | { action: 'hold'; username: string }
+  | { action: 'resume'; username: string }
+  | { action: 'replay'; username: string }
   | { action: 'list'; username: string }
   | { action: 'wrongsong'; username: string; displayName?: string }
   | { action: 'remove'; username: string; isMod: boolean; target: string }
@@ -79,7 +90,7 @@ export type SongRequestAction =
 export type SongRequestResult = { ok: boolean; messages: string[] };
 
 // ── state ────────────────────────────────────────────────────────────────────
-const globalStore = globalThis as typeof globalThis & { __elroySongRequests?: SongRequestState };
+const globalStore = globalThis as typeof globalThis & { __elroySongRequests?: SongRequestState; __elroyQueueWork?: Promise<void> };
 
 export function emptySongRequestState(): SongRequestState {
   return { enabled: true, queue: [], pushed: null, playing: null, lastRequestAt: {} };
@@ -87,11 +98,11 @@ export function emptySongRequestState(): SongRequestState {
 
 async function loadState(): Promise<SongRequestState> {
   if (hasRedisStorage()) {
-    try {
-      const raw = await redisCommand(['GET', STATE_KEY]);
-      if (typeof raw === 'string' && raw) return { ...emptySongRequestState(), ...JSON.parse(raw) };
-    } catch (error) {
-      console.error('Song request state read failed', error);
+    const raw = await redisCommand(['GET', STATE_KEY]);
+    if (typeof raw === 'string' && raw) {
+      const state = { ...emptySongRequestState(), ...JSON.parse(raw) };
+      state.queue = fairQueue(state);
+      return state;
     }
     return emptySongRequestState();
   }
@@ -101,14 +112,12 @@ async function loadState(): Promise<SongRequestState> {
 async function saveState(state: SongRequestState) {
   // Keep the cooldown map from growing forever.
   const cutoff = Date.now() - 60 * 60_000;
+  if (state.choices) state.choices = Object.fromEntries(Object.entries(state.choices).filter(([, choice]) => choice.expires > Date.now()));
+  if (state.lastTurn) state.lastTurn = Object.fromEntries(Object.entries(state.lastTurn).filter(([, at]) => at > cutoff));
   state.lastRequestAt = Object.fromEntries(Object.entries(state.lastRequestAt).filter(([, at]) => at > cutoff));
   if (hasRedisStorage()) {
-    try {
-      await redisCommand(['SET', STATE_KEY, JSON.stringify(state)]);
-      return;
-    } catch (error) {
-      console.error('Song request state write failed', error);
-    }
+    await redisCommand(['SET', STATE_KEY, JSON.stringify(state)]);
+    return;
   }
   globalStore.__elroySongRequests = state;
 }
@@ -136,16 +145,44 @@ export function pendingFor(state: SongRequestState, login: string) {
   return state.queue.filter((req) => req.requestedBy === login).length;
 }
 
-export function formatQueueMessage(state: SongRequestState, max = 5): string {
+export function fairQueue(state: SongRequestState): SongRequest[] {
+  const pending = [...state.queue];
+  const turns = new Map(Object.entries(state.lastTurn ?? {}));
+  const ordered: SongRequest[] = [];
+  let turn = Math.max(0, ...turns.values());
+  while (pending.length) {
+    let index = pending.findIndex(item => item.id === state.priorityId);
+    if (index < 0) {
+      index = 0;
+      for (let i = 1; i < pending.length; i++) {
+        const a = pending[i]!, b = pending[index]!;
+        const diff = (turns.get(a.requestedBy) ?? 0) - (turns.get(b.requestedBy) ?? 0);
+        if (diff < 0 || (diff === 0 && a.requestedAt < b.requestedAt)) index = i;
+      }
+    }
+    const [next] = pending.splice(index, 1);
+    ordered.push(next!);
+    turns.set(next!.requestedBy, ++turn);
+  }
+  return ordered;
+}
+
+export function formatQueueMessage(state: SongRequestState, max = 5, playback?: SpotifyNowPlayingSnapshot): string {
   const lines: string[] = [];
-  if (state.pushed) lines.push(`🔒 ${state.pushed.name} — ${state.pushed.artists} (@${state.pushed.requestedByDisplay})`);
+  if (state.pushed) lines.push(`Sent to Spotify: 🔒 ${state.pushed.name} — ${state.pushed.artists} (@${state.pushed.requestedByDisplay})`);
   state.queue.slice(0, max).forEach((req, index) => {
-    lines.push(`${index + 1}. ${req.name} — ${req.artists} (@${req.requestedByDisplay})`);
+    lines.push(`Waiting ${index + 1}. ${req.name} — ${req.artists} (@${req.requestedByDisplay})`);
   });
-  const status = state.enabled ? 'Requests ON' : 'Requests OFF';
+  if (playback?.playing && playback.track) {
+    const credit = state.playing && isSameTrack(state.playing, playback.track) ? ' (@' + state.playing.requestedByDisplay + ')' : '';
+    lines.unshift('Playing: ' + playback.track.name + ' — ' + playback.track.artists.join(', ') + credit);
+  } else if (!playback && state.playing) {
+    lines.unshift('Playing: ' + state.playing.name + ' (@' + state.playing.requestedByDisplay + ')');
+  }
+  const status = (state.enabled ? 'Requests ON' : 'Requests OFF') + (state.held ? ' · handoffs on hold' : '');
   if (!lines.length) return `🎵 ${status} · line is empty${state.enabled ? ' — !sr <song> to add one.' : '.'}`;
   const more = state.queue.length > max ? ` · +${state.queue.length - max} more` : '';
-  let message = `🎵 ${status} · Up next: ${lines.join(' · ')}${more}`;
+  let message = `🎵 ${status} · ${lines.join(' · ')}${more}`;
   if (message.length > 480) message = `${message.slice(0, 477)}…`;
   return message;
 }
@@ -170,12 +207,14 @@ export function isSameTrack(req: Pick<SongRequest, 'trackId' | 'name' | 'artists
 
 export function planSongRequestTick(
   state: SongRequestState,
-  snapshot: Pick<SpotifyNowPlayingSnapshot, 'playing' | 'track'>,
+  snapshot: Pick<SpotifyNowPlayingSnapshot, 'playing' | 'track' | 'deviceId'>,
   now = Date.now(),
 ): { state: SongRequestState; push: SongRequest | null; messages: string[]; verifyPushed: boolean } {
   const next: SongRequestState = { ...state, queue: [...state.queue] };
   const messages: string[] = [];
   const current = snapshot.track;
+
+  if (next.pinnedDevice && next.pinnedDevice !== snapshot.deviceId) return { state: next, push: null, messages, verifyPushed: false };
 
   if (next.pushed && isSameTrack(next.pushed, current)) {
     const { pushedAt: _pushedAt, fromTrackId: _from, fromEndsAt: _ends, ...req } = next.pushed;
@@ -186,17 +225,17 @@ export function planSongRequestTick(
     next.playing = null;
   }
 
-  if (next.pushed && now - next.pushed.pushedAt > STALE_PUSH_MS) next.pushed = null;
   // The song moved on but we never saw the request play (double skip, or it was skipped between
   // polls). Ask Spotify's queue whether it's still coming instead of stalling the line.
   const verifyPushed = Boolean(
-    next.pushed && current && next.pushed.fromTrackId
-    && current.id !== next.pushed.fromTrackId && !isSameTrack(next.pushed, current),
+    next.pushed && current && !isSameTrack(next.pushed, current) && (
+      (next.pushed.fromTrackId && current.id !== next.pushed.fromTrackId)
+      || now - next.pushed.pushedAt > STALE_PUSH_MS),
   );
 
   let push: SongRequest | null = null;
   if ((next.pushRetryAt ?? 0) > now) return { state: next, push: null, messages, verifyPushed };
-  if (!next.pushed && next.queue.length && snapshot.playing && current && current.durationMs > 0) {
+  if (!next.held && !next.pushed && next.queue.length && snapshot.playing && current && current.durationMs > 0) {
     const remaining = current.durationMs - (current.progressMs ?? 0);
     if (remaining <= PUSH_WHEN_REMAINING_MS) {
       push = next.queue.shift()!;
@@ -290,7 +329,7 @@ async function searchTracks(q: string, market: boolean) {
   return spotifyUserFetch(`/search?q=${encodeURIComponent(q)}&type=track&limit=10${market ? '&market=from_token' : ''}`);
 }
 
-async function findTrack(query: string): Promise<SpotifyApiTrack | null | 'not_connected' | { status: number }> {
+async function findTrack(query: string): Promise<SpotifyApiTrack | { choices: SpotifyApiTrack[] } | null | 'not_connected' | { status: number }> {
   const id = parseSpotifyTrackRef(query);
   if (id) {
     let res = await spotifyUserFetch(`/tracks/${id}`);
@@ -321,7 +360,19 @@ async function findTrack(query: string): Promise<SpotifyApiTrack | null | 'not_c
     if (found.length >= 5) break;
   }
   const unique = found.filter((t, i) => t.id && found.findIndex((o) => o.id === t.id) === i);
-  return pickBestTrack(query, unique);
+  const ranked = unique.filter(track => track.is_playable !== false).map((track, index) => ({
+    track, score: scoreTrackMatch(query, track, index),
+  })).sort((a, b) => b.score - a.score);
+  const first = ranked[0];
+  if (!first) return null;
+  const distinct = new Set<string>();
+  const choices = ranked.filter(({ track, score }) => {
+    const label = (track.name + ' ' + track.artists?.map(a => a.name).join(',')).toLowerCase();
+    if (first.score - score > 12 || distinct.has(label)) return false;
+    distinct.add(label);
+    return true;
+  }).slice(0, 3).map(row => row.track);
+  return choices.length > 1 ? { choices } : first.track;
 }
 
 function spotifyErrorLine(status: number) {
@@ -332,12 +383,54 @@ function spotifyErrorLine(status: number) {
 }
 
 // ── actions ──────────────────────────────────────────────────────────────────
-export async function handleSongRequestAction(req: SongRequestAction): Promise<SongRequestResult> {
+// The app serves both the overlay and worker. Serialize their read/modify/write operations.
+function withQueue<T>(operation: () => Promise<T>): Promise<T> {
+  const result = (globalStore.__elroyQueueWork ?? Promise.resolve()).then(operation);
+  globalStore.__elroyQueueWork = result.then(() => {}, () => {});
+  return result;
+}
+
+export function handleSongRequestAction(req: SongRequestAction) {
+  return withQueue(() => applySongRequestAction(req));
+}
+
+async function applySongRequestAction(req: SongRequestAction): Promise<SongRequestResult> {
   const login = req.username.trim().toLowerCase();
   const state = await loadState();
 
+  if (req.action === 'pin' || req.action === 'unpin' || req.action === 'hold' || req.action === 'resume' || req.action === 'replay') {
+    const host = (process.env.NEXT_PUBLIC_TWITCH_CHANNEL || '').trim().replace(/^#/, '').toLowerCase();
+    if (!host || login !== host) return { ok: false, messages: [] };
+    let message: string;
+    if (req.action === 'pin') {
+      const device = (await fetchSpotifyNowPlaying()).deviceId;
+      if (!device) return { ok: false, messages: ['Play a track on your stream device, then type !sr pin.'] };
+      state.pinnedDevice = device;
+      message = 'Requests pinned to the current Spotify device. Handoffs wait if playback moves elsewhere.';
+    } else if (req.action === 'unpin') {
+      delete state.pinnedDevice;
+      message = 'Device pin removed.';
+    } else if (req.action === 'replay') {
+      if (!state.missed) return { ok: false, messages: ['No missed request to replay.'] };
+      const missed = state.missed;
+      if (state.queue.some(item => item.trackId === missed.trackId) || state.pushed?.trackId === missed.trackId || state.playing?.trackId === missed.trackId) {
+        return { ok: false, messages: ['That song is already in line or playing.'] };
+      }
+      state.queue.unshift(missed);
+      state.priorityId = missed.id;
+      delete state.missed;
+      message = 'Back at the front of Elroy’s line: ' + missed.name + (state.held ? '. Handoffs are still on hold.' : '.');
+    } else {
+      state.held = req.action === 'hold';
+      message = state.held ? 'Song handoffs paused. Elroy will hold pending requests until !sr resume.' : 'Song handoffs resumed.';
+      if (state.held && state.pushed) message += ' Already sent to Spotify: ' + state.pushed.name + '.';
+    }
+    await saveState(state);
+    return { ok: true, messages: [message] };
+  }
+
   if (req.action === 'list') {
-    return { ok: true, messages: [formatQueueMessage(state)] };
+    return { ok: true, messages: [formatQueueMessage(state, 5, await fetchSpotifyNowPlaying())] };
   }
 
   if (req.action === 'toggle') {
@@ -351,6 +444,7 @@ export async function handleSongRequestAction(req: SongRequestAction): Promise<S
     if (!req.isMod) return { ok: false, messages: [] };
     const count = state.queue.length;
     state.queue = [];
+    delete state.missed;
     await saveState(state);
     return { ok: true, messages: [`🧹 Cleared ${count} request${count === 1 ? '' : 's'}.`] };
   }
@@ -360,9 +454,12 @@ export async function handleSongRequestAction(req: SongRequestAction): Promise<S
     if (Date.now() - (state.lastSkipAt ?? 0) < SKIP_DEBOUNCE_MS) {
       return { ok: false, messages: [`@${req.username} already skipped — give it a sec.`] };
     }
+    if (state.pinnedDevice && (await fetchSpotifyNowPlaying()).deviceId !== state.pinnedDevice) {
+      return { ok: false, messages: ['Skip held: the stream device is not active.'] };
+    }
     state.lastSkipAt = Date.now();
     await saveState(state);
-    const res = await spotifyUserFetch('/me/player/next', { method: 'POST' });
+    const res = await spotifyUserFetch('/me/player/next' + (state.pinnedDevice ? '?device_id=' + encodeURIComponent(state.pinnedDevice) : ''), { method: 'POST' });
     if (!res) return { ok: false, messages: [`@${req.username} Spotify isn't connected.`] };
     if (!res.ok) return { ok: false, messages: [`@${req.username} skip failed — ${spotifyErrorLine(res.status)}`] };
     return { ok: true, messages: ['⏭️ Skipped.'] };
@@ -425,7 +522,18 @@ export async function handleSongRequestAction(req: SongRequestAction): Promise<S
     return { ok: false, messages: [`@${display} next request in ${formatDuration(waitMs)}.${hint}`] };
   }
 
-  const track = await findTrack(query);
+  const pick = query.match(/^pick\s+([1-3])$/i);
+  const pending = Object.prototype.hasOwnProperty.call(state.choices ?? {}, login) ? state.choices?.[login] : undefined;
+  if (pick && (!pending || pending.expires <= Date.now() || !pending.tracks[Number(pick[1]) - 1])) {
+    return { ok: false, messages: ['@' + display + ' no current match for that choice. Send !sr with the title and artist again.'] };
+  }
+  const track = pick && pending ? pending.tracks[Number(pick[1]) - 1] : await findTrack(query);
+  if (track && typeof track === 'object' && 'choices' in track) {
+    state.choices = { ...state.choices, [login]: { expires: Date.now() + 120_000, tracks: track.choices } };
+    await saveState(state);
+    const labels = track.choices.map((t, i) => (i + 1) + '. ' + t.name?.slice(0, 48) + ' — ' + t.artists?.[0]?.name?.slice(0, 32));
+    return { ok: true, messages: ['@' + display + ' which recording? ' + labels.join(' · ') + '. Type !sr pick 1, replacing 1 with your choice (2 min).'] };
+  }
   if (track === 'not_connected') return { ok: false, messages: [`@${display} Spotify isn't connected — the streamer can link it in /control.`] };
   if (track && 'status' in track) return { ok: false, messages: [`@${display} Spotify said no — ${spotifyErrorLine(track.status)}`] };
   if (!track?.id || !track.uri || !track.name) return { ok: false, messages: [`@${display} couldn't find that on Spotify.`] };
@@ -450,9 +558,12 @@ export async function handleSongRequestAction(req: SongRequestAction): Promise<S
     requestedByDisplay: display,
     requestedAt: Date.now(),
   });
+  if (state.choices) delete state.choices[login];
+  const added = state.queue[state.queue.length - 1]!;
+  state.queue = fairQueue(state);
   state.lastRequestAt[login] = Date.now();
   await saveState(state);
-  const position = state.queue.length + (state.pushed ? 1 : 0);
+  const position = state.queue.indexOf(added) + 1;
   return { ok: true, messages: [`🎶 @${display} added ${track.name} — ${artists} (#${position} in line). Wrong one? !wrongsong, then try "song by artist" or a Spotify link.`] };
 }
 
@@ -462,7 +573,11 @@ export async function songRequestsEnabled(): Promise<boolean> {
   return (await loadState()).enabled;
 }
 
-export async function advanceSongRequests(
+export function advanceSongRequests(snapshot?: SpotifyNowPlayingSnapshot, opts: { deliver?: boolean } = { deliver: true }) {
+  return withQueue(() => tickSongRequests(snapshot, opts));
+}
+
+async function tickSongRequests(
   snapshot?: SpotifyNowPlayingSnapshot,
   opts: { deliver?: boolean } = { deliver: true },
 ): Promise<{
@@ -482,7 +597,7 @@ export async function advanceSongRequests(
     return { messages: [], requestedBy: null, intro: null };
   }
   const now = snapshot ?? await fetchSpotifyNowPlaying();
-  if (!now.connected) return { messages: [], requestedBy: null, intro: null };
+  if (!now.connected || (state.pinnedDevice && state.pinnedDevice !== now.deviceId)) return { messages: [], requestedBy: null, intro: null };
   const plan = planSongRequestTick(state, now);
   const messages = [...(pendingOutbox?.messages ?? []), ...plan.messages];
   let intro: SongRequest | null = pendingOutbox?.intro ?? null;
@@ -499,30 +614,17 @@ export async function advanceSongRequests(
       }));
       if (stillQueued) {
         // Someone played something else first — it's still coming. Check again after this song.
-        plan.state.pushed = { ...lost, fromTrackId: now.track?.id };
-      } else if (!lost.recovered && !(lost.fromEndsAt && (plan.state.lastSkipAt ?? 0) > lost.fromEndsAt - 2_000)) {
-        // (A mod's !skip that landed after the previous song had already ended was aimed at the
-        // request itself — that one stays skipped.)
-        // Spotify jumped past it (double skip, or skipped before we saw it). Put it back on now:
-        // queue it and skip to it, so the background playlist/album carries on afterwards.
-        const queued = await spotifyUserFetch(`/me/player/queue?uri=${encodeURIComponent(lost.uri)}`, { method: 'POST' });
-        const jumped = queued?.ok ? await spotifyUserFetch('/me/player/next', { method: 'POST' }) : null;
-        if (jumped?.ok) {
-          plan.state.pushed = { ...lost, recovered: true, pushedAt: Date.now(), fromTrackId: undefined };
-          messages.push(`↩️ @${lost.requestedByDisplay}'s request got skipped by accident — running it back: ${lost.name}`);
-        } else {
-          plan.state.pushed = null;
-          messages.push(`⏭️ Couldn't bring back @${lost.requestedByDisplay}'s request (${lost.name}) — moving on.`);
-        }
+        plan.state.pushed = { ...lost, fromTrackId: now.track?.id, pushedAt: Date.now() };
       } else {
+        plan.state.missed = lost;
         plan.state.pushed = null;
-        messages.push(`⏭️ @${lost.requestedByDisplay}'s request (${lost.name}) got skipped — moving on to the next one.`);
+        messages.push('Missed request: ' + lost.name + '. The host can put it back in line with !sr replay.');
       }
     }
   }
 
   if (plan.push) {
-    const res = await spotifyUserFetch(`/me/player/queue?uri=${encodeURIComponent(plan.push.uri)}`, { method: 'POST' });
+    const res = await spotifyUserFetch(`/me/player/queue?uri=${encodeURIComponent(plan.push.uri)}${state.pinnedDevice ? '&device_id=' + encodeURIComponent(state.pinnedDevice) : ''}`, { method: 'POST' });
     if (!res || !res.ok) {
       // Put it back at the front; try again next poll (or tell chat why it can't work).
       plan.state.queue.unshift(plan.push);
@@ -537,6 +639,9 @@ export async function advanceSongRequests(
       }
     } else {
       plan.state.pushRetryAt = undefined;
+      plan.state.lastTurn = { ...plan.state.lastTurn, [plan.push.requestedBy]: Date.now() };
+      if (plan.state.priorityId === plan.push.id) delete plan.state.priorityId;
+      plan.state.queue = fairQueue(plan.state);
       intro = plan.push;
     }
   }

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
+import type { ViewerRanks } from '@/lib/viewer-ranks';
 import { useSearchParams } from 'next/navigation';
 import tmi from 'tmi.js';
 import {
@@ -42,6 +43,9 @@ import { controlAuthHeaders } from '@/lib/control-auth';
 import { isOffensiveUsername } from '@/lib/offensive-username';
 import { mentionsElroy, misnamesElroyAsLRoy } from '@/lib/elroy-mention';
 import { getStreamerDisplayName } from '@/lib/streamer-name';
+
+const rankLabels = { chat: 'Chat points', regulars: 'Days in chat', trivia: 'Trivia points' };
+const rankingBots = new Set(['wizebot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot']);
 
 const BOT_SESSION_HEARTBEAT_MS = 8_000;
 const CONTROL_SECRET_STORAGE_KEY = 'elroy-control-secret';
@@ -107,6 +111,9 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   } | null>(null);
   const [widgetTrack, setWidgetTrack] = useState<{ name: string; artists: string; requestedBy?: string; requestsOff?: boolean } | null>(null);
   const [widgetTables, setWidgetTables] = useState({ blackjack: false, roulette: false, pick3: false, pick4: false });
+  const [rankCard, setRankCard] = useState<{ title: string; rows: ViewerRanks['chat'] } | null>(null);
+  const lastRankCredit = useRef(new Map<string, number>());
+  const lastCommunityCommand = useRef(0);
   const [widgetNow, setWidgetNow] = useState(() => Date.now());
   const widgetTrackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notPlayingPollsRef = useRef(0);
@@ -567,6 +574,50 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       return false;
     }
   }, [controlHeaders, rememberElroyOutbound]);
+
+  const readRanks = useCallback(async (): Promise<ViewerRanks> => {
+    const res = await fetch('/api/viewer-ranks', { headers: controlHeaders(), cache: 'no-store' });
+    if (!res.ok) throw new Error('Rankings unavailable');
+    return res.json();
+  }, [controlHeaders]);
+
+  useEffect(() => {
+    if (!isActive || !showWidgets || searchParams.get('ranks') === 'off') return;
+    let stopped = false;
+    let rotation = 0;
+    let hide: ReturnType<typeof setTimeout>;
+    const show = async () => {
+      try {
+        const ranks = await readRanks();
+        if (stopped) return;
+        const categories = (Object.keys(rankLabels) as (keyof ViewerRanks)[]).filter(key => ranks[key].length);
+        if (!categories.length) return;
+        const category = categories[rotation++ % categories.length];
+        setRankCard({ title: rankLabels[category], rows: ranks[category] });
+        hide = setTimeout(() => setRankCard(null), 12_000);
+      } catch { /* Retry on the next rotation. */ }
+    };
+    void show();
+    const timer = setInterval(show, 60_000);
+    return () => { stopped = true; clearInterval(timer); clearTimeout(hide); setRankCard(null); };
+  }, [isActive, showWidgets, searchParams, readRanks]);
+
+  const communityCommand = async (command: 'ranks' | 'bounty', arg: string) => {
+    if (Date.now() - lastCommunityCommand.current < 5000) return;
+    lastCommunityCommand.current = Date.now();
+    try {
+      if (command === 'bounty') {
+        if (!streamLiveRef.current) return void sayChat('The crew bounty opens when the channel goes live. Type !elroybounty then to start it.');
+        const res = await fetch('/api/bounty', { method: 'POST', headers: controlHeaders() });
+        if (!res.ok) throw new Error();
+        return void sayChat((await res.json()).message);
+      }
+      const key = arg.toLowerCase() || 'chat';
+      if (key !== 'chat' && key !== 'regulars' && key !== 'trivia') return void sayChat('Try !elroyranks chat, !elroyranks regulars, or !elroyranks trivia.');
+      const rows = (await readRanks())[key];
+      void sayChat(rankLabels[key] + ' this month: ' + (rows.map((row, i) => (i + 1) + '. ' + row.username + ' (' + row.score + ')').join(' · ') || 'No scores yet.'));
+    } catch { void sayChat('Could not load that board right now. Try again in a minute.'); lastCommunityCommand.current = Date.now() + 55_000; }
+  };
 
   const postTwitchAnnounce = useCallback(async (
     message: string,
@@ -1863,11 +1914,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       const winRes = await fetch('/api/trivia/win', {
         method: 'POST',
         headers: controlHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ username, category: active.category, points: awardedPoints }),
+        body: JSON.stringify({ username, category: active.category, points: awardedPoints, round: String(active.askedAt) }),
       });
       if (winRes.ok) {
         const data = await winRes.json();
         if (typeof data.score === 'number' && data.score > 0) totalWins = data.score;
+        if (data.bounty) void sayChat(data.bounty);
       }
     } catch (error) {
       console.warn('Trivia score update failed', error);
@@ -2079,10 +2131,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
   const announceCommandHelp = useCallback(() => {
     if (!streamLiveRef.current || isFullyMuted()) return;
-    const url = commandsPageUrlRef.current || buildCommandsPageUrl(
-      typeof window !== 'undefined' ? window.location.origin : undefined,
-    );
-    const message = buildPeriodicCommandHelpMessage(url, commandHelpIndexRef.current);
+    const message = buildPeriodicCommandHelpMessage(commandHelpIndexRef.current);
     commandHelpIndexRef.current += 1;
     void sayChat(message);
   }, [sayChat]);
@@ -2630,6 +2679,15 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
       if (isElroyChatSpeaker(t, normalizedUser, normalizedChannel, m)) return;
 
+      if (t.username && !isBroadcaster && !rankingBots.has(normalizedUser) && !m.trimStart().startsWith('!') && m.trim()) {
+        const now = Date.now();
+        if (now - (lastRankCredit.current.get(normalizedUser) ?? 0) >= 10_000) {
+          lastRankCredit.current.set(normalizedUser, now);
+          void fetch('/api/viewer-ranks', { method: 'POST', headers: controlHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ username: normalizedUser }) }).catch(() => {});
+        }
+      }
+
       if (isShutElroyPowerUpRedemption(m, t)) {
         enterFullMute(username);
         return;
@@ -2683,6 +2741,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       const arg = command.args.join(' ');
 
       switch (command.id) {
+        case 'ranks': case 'bounty': return void communityCommand(command.id, arg);
         case 'leaderboard': return void announceTriviaLeaderboard(username);
         case 'season': return void announceTriviaSeason(username);
         case 'aboutme': return void announceAboutMe(username);
@@ -2691,6 +2750,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         case 'np': return void requestSpotifyComment(username);
         case 'sr': {
           const arg0 = command.args[0]?.toLowerCase();
+          if (command.args.length === 1 && (arg0 === 'pin' || arg0 === 'unpin' || arg0 === 'hold' || arg0 === 'resume' || arg0 === 'replay')) {
+            if (isBroadcaster) void postSongRequestAction({ action: arg0, username });
+            return;
+          }
           if (isMod && command.args.length === 1 && (arg0 === 'on' || arg0 === 'off')) {
             return void postSongRequestAction({ action: 'toggle', username, isMod, enabled: arg0 === 'on' });
           }
@@ -2880,6 +2943,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     <div style={{ height: '100vh', padding: '60px', color: 'white', backgroundColor: 'transparent', fontFamily: 'sans-serif' }}>
       {showWidgets && isActive ? (
         <OverlayWidgets
+          rankCard={rankCard}
           trivia={widgetTrivia}
           track={widgetTrack}
           tables={widgetTables}
@@ -2983,11 +3047,13 @@ const widgetCard: React.CSSProperties = {
 
 /** Viewer-facing cards (bottom-left). Hide with ?widgets=off on the OBS source URL. */
 function OverlayWidgets({
+  rankCard,
   trivia,
   track,
   tables,
   now,
 }: {
+  rankCard: { title: string; rows: ViewerRanks['chat'] } | null;
   trivia: { category: TriviaCategory; question: string; points: number; endsAt: number; winner?: string; answer?: string } | null;
   track: { name: string; artists: string; requestedBy?: string; requestsOff?: boolean } | null;
   tables: { blackjack: boolean; roulette: boolean; pick3: boolean; pick4: boolean };
@@ -3002,7 +3068,7 @@ function OverlayWidgets({
   const secondsLeft = trivia ? Math.max(0, Math.ceil((trivia.endsAt - now) / 1000)) : 0;
   const clock = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`;
 
-  if (!trivia && !track && !openTables.length) return null;
+  if (!rankCard && !trivia && !track && !openTables.length) return null;
 
   return (
     <>
@@ -3024,7 +3090,7 @@ function OverlayWidgets({
         </div>
       </div>
     ) : null}
-    {trivia || openTables.length ? (
+    {rankCard || trivia || openTables.length ? (
     <div style={{ position: 'fixed', left: 32, bottom: 32, display: 'flex', flexDirection: 'column', gap: 12, zIndex: 900 }}>
       {trivia ? (
         <div style={widgetCard}>
@@ -3038,6 +3104,15 @@ function OverlayWidgets({
               ? `🎉 ${trivia.winner} got it — ${trivia.answer}`
               : 'First correct answer in chat wins'}
           </div>
+        </div>
+      ) : null}
+      {rankCard && !trivia ? (
+        <div style={{ ...widgetCard, minWidth: 250 }}>
+          <div style={{ color: '#C4B5FD', fontSize: 14 }}>THIS MONTH · !elroyranks</div>
+          <strong style={{ fontSize: 21 }}>{rankCard.title}</strong>
+          <ol style={{ margin: '6px 0 0', paddingLeft: 24 }}>
+            {rankCard.rows.map(row => <li key={row.username}>{row.username} <b style={{ float: 'right', marginLeft: 16 }}>{row.score}</b></li>)}
+          </ol>
         </div>
       ) : null}
       {openTables.length ? (

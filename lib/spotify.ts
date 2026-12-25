@@ -28,6 +28,7 @@ export type SpotifyConnectionIssue =
   | 'api_error';
 
 export type SpotifyNowPlayingSnapshot = {
+  deviceId?: string;
   connected: boolean;
   playing: boolean;
   track: SpotifyTrackSnapshot | null;
@@ -51,6 +52,7 @@ type SpotifyTrack = {
   external_urls?: { spotify?: string };
 };
 type SpotifyPlayback = {
+  device?: { id?: string; is_restricted?: boolean };
   is_playing?: boolean;
   progress_ms?: number;
   item?: SpotifyTrack | null;
@@ -314,7 +316,7 @@ async function fetchSpotifyNowPlayingFresh(): Promise<SpotifyNowPlayingSnapshot>
     return { connected: false, playing: false, track: null, reason: 'auth_expired' };
   }
 
-  const res = await fetch(`${SPOTIFY_API}/me/player/currently-playing`, {
+  const res = await fetch(`${SPOTIFY_API}/me/player`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: 'no-store',
   });
@@ -341,6 +343,7 @@ async function fetchSpotifyNowPlayingFresh(): Promise<SpotifyNowPlayingSnapshot>
 
   return {
     connected: true,
+    deviceId: playback.device?.is_restricted ? undefined : playback.device?.id,
     playing: track.isPlaying,
     track,
   };

@@ -5,7 +5,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  * id here without a handler (or a handler without a docs entry) is a compile error.
  */
 export type BotCommandId =
-  | 'aboutme' | 'commands'
+  | 'ranks' | 'bounty' | 'aboutme' | 'commands'
   | 'trivia' | 'leaderboard'
   | 'chips' | 'bjtop' | 'loan' | 'debt' | 'give' | 'season'
   | 'bj' | 'bet' | 'hit' | 'stand' | 'double' | 'table' | 'dare' | 'bjstop'
@@ -45,6 +45,8 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         description: 'Ask Elroy in Twitch chat about the stream title, game, or Spotify.',
         example: 'Elroy what game are we on?',
       },
+      { id: 'ranks', command: '!elroyranks', description: 'See the monthly top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
+      { id: 'bounty', command: '!elroybounty', description: 'Start or check the daily team trivia challenge while live. Five wins from at least three players in 45 minutes earns each contributor 100 OG chips.' },
       {
         id: 'aboutme', command: '!aboutme',
         description: 'Elroy tells you what he remembers — trivia wins, subs, mentions, follow tenure.',
@@ -188,7 +190,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         id: 'sr',
         command: '!sr',
         aliases: ['!songrequest'],
-        description: 'Request a song by name or Spotify track link. Mods can turn requests on/off with !sr on / !sr off.',
+        description: 'Request a song by name or Spotify track link. Mods can toggle intake with !sr on/off. Host: !sr hold/resume pauses or resumes handoffs; !sr replay restores the last missed request. !sr pin/unpin selects or releases the active stream device. Use !sr pick 1–3 when offered matches.',
         example: '!sr Nuthin but a G Thang · !sr https://open.spotify.com/track/…',
       },
       { id: 'queue', command: '!queue', aliases: ['!songlist', '!sq'], description: 'See what\'s up next (🔒 = already sent to Spotify).' },
@@ -268,17 +270,19 @@ export function buildCommandsPageUrl(origin?: string): string {
 }
 
 const CHAT_HELP_TEASERS = [
-  (url: string) => `📖 Full Elroy command list (${countBotCommands()} cmds): ${url}`,
-  (url: string) => `🎮 Games, trivia, chips & mod tools — see every command at ${url}`,
-  (url: string) => `📋 New here? Type !elroycommands or open ${url}`,
-  (url: string) => `🃏 Blackjack · roulette · Pick 3/4 · !trivia on demand — all commands: ${url}`,
+  'Chat can start a crew challenge! Type !elroybounty, then !trivia. Win five rounds with at least three different winners before time runs out and each contributor earns 100 OG chips.',
+  'Your turn to deal. Type !bj to open blackjack or grab a seat, then !bet 50 when betting opens. On your turn, type !hit for a card or !stand to hold.',
+  'Who’s been holding down chat this month? Type !elroyranks for chat points, !elroyranks regulars for days chatting, or !elroyranks trivia for trivia points.',
+  'Got a music head in the room? Type !trivia music90s to start a round. Put your answer straight in chat. First correct answer takes the points.',
+  'Anyone can open roulette. Type !roulette, then !rbet red 50 to put 50 play-money chips on red. Type !chips to see your stack.',
+  'Feeling lucky? Type !pick3 to open a draw, then !p3bet straight 420 10 to play 420 in that exact order for 10 chips. For four digits, try !pick4 and !p4bet straight 1234 10.',
+  'When requests are open, type !sr followed by the song and artist to add your pick. Type !queue to see where it landed.',
 ];
 
-export function buildPeriodicCommandHelpMessage(url: string, index: number): string {
-  const fn = CHAT_HELP_TEASERS[index % CHAT_HELP_TEASERS.length]!;
-  return fn(url);
+export function buildPeriodicCommandHelpMessage(index: number): string {
+  return CHAT_HELP_TEASERS[index % CHAT_HELP_TEASERS.length] + ' • More: !elroycommands';
 }
 
 export function buildCommandsChatReply(username: string, url: string): string {
-  return `@${username} every command → ${url} (or bookmark it — we post the link every few minutes while live)`;
+  return `@${username} every command → ${url}`;
 }

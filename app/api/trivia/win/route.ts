@@ -1,3 +1,4 @@
+import { updateBounty } from '@/lib/elroy-bounty';
 import type { TriviaCategory } from '@/lib/cannabis-trivia';
 import { isControlAuthorized } from '@/lib/control-auth';
 import { incrementTriviaWin } from '@/lib/trivia-scores';
@@ -10,7 +11,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json() as { username?: string; category?: TriviaCategory; points?: number };
+    const body = await request.json() as { username?: string; category?: TriviaCategory; points?: number; round?: string };
     const username = body.username?.trim();
     const category = body.category;
     const points = Math.max(1, Math.floor(Number(body.points) || 1));
@@ -20,7 +21,10 @@ export async function POST(request: Request) {
     }
 
     const score = await incrementTriviaWin(username, category, points);
-    return Response.json({ ok: true, username, category, points, score });
+    const bounty = typeof body.round === 'string' && /^\d{10,16}$/.test(body.round)
+      ? await updateBounty({ username: username.toLowerCase(), round: body.round }).catch(() => null)
+      : null;
+    return Response.json({ ok: true, username, category, points, score, bounty });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Score update failed';
     return Response.json({ error: message }, { status: 500 });

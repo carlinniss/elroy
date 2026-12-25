@@ -183,6 +183,18 @@ Example: `!p3bet straight 420 50` · `!p4bet box 1234 25`
 
 ### Stream info & Spotify
 
+Viewers can request a track with `!sr song by artist` or paste a Spotify track link after `!sr`. If several recordings match, the requester has two minutes to reply with `!sr pick 1`, `2`, or `3`. Use `!queue` to see what is playing, what Elroy has already sent to Spotify, and whose turn is coming up.
+
+While Spotify is playing on the stream computer, the broadcaster can type `!sr pin` to tie requests to that device. Use `!sr hold` before a stretch of host-selected music and `!sr resume` when chat can take turns again. Viewers can still add requests on hold. Anything already sent to Spotify stays in its queue. Use `!sr replay` to bring the last missed request back to the front of Elroy's line.
+
+### Monthly ranks and daily bounty
+
+Type `!elroyranks chat`, `!elroyranks regulars`, or `!elroyranks trivia` for the top three by chat activity, distinct chat days, or trivia points. Elroy rotates these boards on the OBS overlay. Add `ranks=off` to the browser source query string to hide them.
+
+During a stream, anyone can type `!elroybounty` to open the daily crew challenge or check progress. Win five trivia rounds together in 45 minutes with at least three different winners. Each contributing winner earns 100 OG chips.
+
+### Stream lookup
+
 | Command | Who | What |
 | --- | --- | --- |
 | `!stream` / `!title` / `!game` / `!category` | Everyone | Current title and game |
