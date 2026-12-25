@@ -189,7 +189,11 @@ While Spotify is playing on the stream computer, the broadcaster can type `!sr p
 
 ### Monthly ranks and daily bounty
 
-Type `!elroystats` to see your Twitch follow date and time following, plus your monthly chat points, active days and trivia points. The host and mods can use `!elroyspotlight @viewer` to put those stats in chat and on screen for 12 seconds. During live streams, Elroy celebrates viewers who chat within a week of a one, three, or six month follow milestone or a yearly anniversary. He also celebrates active days and chat points. Automatic shoutouts are limited to one per viewer per day and one every five minutes across the channel.
+Type `!elroystats` for your Twitch follow date and monthly scores. The host and mods can use `!elroyspotlight @viewer` to share them in chat and on screen for 12 seconds. Entrances and milestones share a limit of two automatic chat shoutouts per viewer per channel day with at least 7½ minutes between shoutouts across the channel. Additional arrivals can get a silent card every two minutes.
+
+`!elroyrecords` shows attendance, streaks, songs played, games and support. Add `titles` to see your earned titles. One message during a live stream counts as attendance. Early arrivals are in the first ten minutes. Night Owl credits the final ten minutes of broadcasts lasting at least twenty minutes. The first recorded chat date starts with this release. Elroy awards Viewer of the Stream for participation across categories and displays the previous month’s winners on the next month’s first live stream.
+
+Use `!answer your guess` during trivia. The first explicit guess per player per round counts toward accuracy. Five scored rounds qualify for the monthly accuracy award. Later guesses and ordinary correct chat messages can still win. The question stays on screen with a timer, instructions and hints until the round ends.
 
 Elroy invites chat to request music when Spotify is playing and the request queue is ready. While requests stay open, a music invite takes the place of a regular help reminder about every 21 minutes.
 

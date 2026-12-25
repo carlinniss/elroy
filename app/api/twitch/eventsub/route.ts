@@ -1,5 +1,6 @@
 import { getEventSubSecret, verifyEventSubSignature } from '@/lib/eventsub';
 import { recordChannelEvent } from '@/lib/channel-events';
+import { recordActivity } from '@/lib/recognition';
 import { fetchShutElroyPowerUpId, SHUT_ELROY_POWERUP_TITLE } from '@/lib/twitch';
 import { recordShutElroyRedemption } from '@/lib/powerup-redemptions';
 
@@ -173,6 +174,9 @@ export async function POST(request: Request) {
         tier?: string;
         cumulative_total?: number;
       };
+      if (gift.user_login && gift.user_id && gift.total && gift.total > 0) {
+        await recordActivity(gift.user_login, { type: 'gift', count: gift.total, source: 'webhook' }, messageId);
+      }
       await recordChannelEvent(messageId, 'subscription_gift', {
         user_id: gift.user_id ?? '',
         user_login: gift.user_login ?? '',

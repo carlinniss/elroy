@@ -1,0 +1,22 @@
+import { isControlAuthorized } from '@/lib/control-auth';
+import { recordActivity, recordBook, syncShow } from '@/lib/recognition';
+
+export async function POST(request: Request) {
+  if (!isControlAuthorized(request)) return new Response(null, { status: 401 });
+  const body = await request.json().catch(() => null);
+  if (body?.action === 'stream' && typeof body.live === 'boolean') {
+    const start = Date.parse(body.startedAt);
+    return Response.json(await syncShow(body.live, Number.isFinite(start) && start <= Date.now() ? start : 0, body.announce === true));
+  }
+  const login = typeof body?.username === 'string' ? body.username.toLowerCase() : '';
+  if (!/^[a-z0-9_]{1,25}$/.test(login)) return new Response(null, { status: 400 });
+  if (body.action === 'records') return Response.json({ detail: await recordBook(login, body.titles === true) });
+  if (body.action === 'answer' && /^\d{10,16}$/.test(body.round)) {
+    await recordActivity(login, { type: 'answer', correct: body.correct === true }, String(body.round));
+  } else if (body.action === 'gift' && typeof body.id === 'string' && body.id.length > 0 && body.id.length < 100) {
+    await recordActivity(login, { type: 'gift', count: 1, source: 'irc' }, body.id);
+  } else if (body.action === 'raid') {
+    await recordActivity(login, { type: 'raids' }, String(Math.floor(Date.now() / 60_000)));
+  } else return new Response(null, { status: 400 });
+  return new Response(null, { status: 204 });
+}

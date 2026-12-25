@@ -1,0 +1,342 @@
+import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
+import { transcriptDate } from '@/lib/transcript';
+import { isOffensiveUsername } from '@/lib/offensive-username';
+import { getBroadcasterLogin } from '@/lib/twitch';
+
+const prefix = 'elroy:recognition:';
+const showKey = prefix + 'show';
+const profiles = prefix + 'profiles';
+const memory = new Map<string, string>();
+const claims = new Map<string, number>();
+
+type Show = { start: number; previous: number; seen: number; ended?: boolean };
+type Totals = Partial<Record<'visits' | 'early' | 'first' | 'late' | 'songs' | 'music' | 'wins' | 'answers' | 'correct'
+  | 'bigWin' | 'comeback' | 'gap' | 'recovered' | 'casino' | 'closers' | 'gifts' | 'raids' | 'chat'
+  | 'viewer' | 'lastChat' | 'longest' | 'og', number>>;
+type Profile = {
+  all: Totals; month: string; monthly: Totals; show: number; session: Totals;
+  firstChat?: number; lastVisit?: number; streak?: number;
+  giftPair?: { at: number; unmatched: number };
+};
+export type Activity =
+  | { type: 'chat'; firstTime: boolean; first: boolean; og: boolean }
+  | { type: 'casino'; profit: number }
+  | { type: 'win'; music: boolean; closer: boolean }
+  | { type: 'answer'; correct: boolean }
+  | { type: 'gift'; count: number; source: 'irc' | 'webhook' }
+  | { type: 'songs' | 'raids' | 'late' | 'viewer' };
+
+export type Award = { username: string; title: string; detail: string };
+
+async function read(key: string, field?: string): Promise<string> {
+  if (!hasRedisStorage()) return memory.get(field ? key + '/' + field : key) ?? '';
+  const raw = await redisCommand(field ? ['HGET', key, field] : ['GET', key]);
+  return typeof raw === 'string' ? raw : '';
+}
+
+export async function takeOnce(id: string, seconds: number) {
+  const key = prefix + id;
+  if (hasRedisStorage()) return await redisCommand(['SET', key, '1', 'NX', 'EX', seconds]) === 'OK';
+  if ((claims.get(key) ?? 0) > Date.now()) return false;
+  claims.set(key, Date.now() + seconds * 1000);
+  return true;
+}
+
+async function currentShow(): Promise<Show | null> {
+  const raw = await read(showKey);
+  return raw ? JSON.parse(raw) : null;
+}
+
+async function rows(key: string): Promise<Array<[string, Totals]>> {
+  const values = hasRedisStorage() ? await redisCommand(['HVALS', key])
+    : [...memory].filter(([k]) => k.startsWith(key + '/')).map(([, value]) => value);
+  return Array.isArray(values) ? values.map(value => JSON.parse(String(value))) : [];
+}
+
+const sessionKey = (start: number) => prefix + 'session:' + start;
+const monthlyKey = (month: string) => prefix + 'month:' + month;
+const monthOf = (at: number) => transcriptDate(new Date(at)).slice(0, 7);
+
+function add(stats: Totals, key: keyof Totals, amount = 1) {
+  stats[key] = (stats[key] ?? 0) + amount;
+}
+
+function apply(stats: Totals, event: Activity, now: number, gifts: number) {
+  switch (event.type) {
+    case 'chat':
+      add(stats, 'chat');
+      stats.lastChat = now;
+      if (event.og) stats.og = 1;
+      break;
+    case 'answer':
+      add(stats, 'answers');
+      if (event.correct) add(stats, 'correct');
+      break;
+    case 'win':
+      add(stats, 'wins');
+      if (event.music) add(stats, 'music');
+      if (event.closer) add(stats, 'closers');
+      break;
+    case 'casino': {
+      add(stats, 'casino');
+      stats.bigWin = Math.max(stats.bigWin ?? 0, event.profit);
+      // Measure only chips won back after a loss. Loans, transfers and bonus chips never count.
+      const gap = stats.gap ?? 0;
+      if (event.profit < 0) {
+        stats.gap = gap - event.profit;
+        stats.recovered = 0;
+      } else if (gap > 0) {
+        add(stats, 'recovered', Math.min(gap, event.profit));
+        stats.comeback = Math.max(stats.comeback ?? 0, stats.recovered ?? 0);
+        stats.gap = Math.max(0, gap - event.profit);
+      }
+      break;
+    }
+    case 'gift': add(stats, 'gifts', gifts); break;
+    default: add(stats, event.type);
+  }
+}
+
+// A gift bundle arrives as one webhook and individual IRC recipient notices.
+// Match opposite reports in either order while retaining distinct gifts.
+function unpairedGifts(profile: Profile, event: Activity, now: number) {
+  if (event.type !== 'gift') return 0;
+  const recent = profile.giftPair;
+  const balance = recent && now - recent.at < 90_000 ? recent.unmatched : 0;
+  const delta = event.source === 'irc' ? event.count : -event.count;
+  profile.giftPair = { at: now, unmatched: balance + delta };
+  return balance * delta < 0 ? Math.max(0, event.count - Math.abs(balance)) : event.count;
+}
+
+// Compare-and-set the viewer and both award indexes together. Replay protection
+// belongs to the same write so simultaneous game and chat events cannot lose updates.
+const commit = `
+if ARGV[6] ~= '' and redis.call('EXISTS', KEYS[4]) == 1 then return -1 end
+if (redis.call('HGET', KEYS[1], ARGV[1]) or '') ~= ARGV[2] then return 0 end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+redis.call('HSET', KEYS[2], ARGV[1], ARGV[4])
+redis.call('EXPIRE', KEYS[2], 7776000)
+if ARGV[5] ~= '' then
+  redis.call('HSET', KEYS[3], ARGV[1], ARGV[5])
+  redis.call('EXPIRE', KEYS[3], 604800)
+end
+if ARGV[6] ~= '' then redis.call('SET', KEYS[4], '1', 'EX', 172800) end
+return 1`;
+
+function validViewer(login: string) {
+  return /^[a-z0-9_]{1,25}$/.test(login) && login !== getBroadcasterLogin()
+    && login !== process.env.TWITCH_BOT_USERNAME?.toLowerCase() && login !== 'ananonymousgifter' && !isOffensiveUsername(login);
+}
+
+async function update(login: string, event: Activity, id: string, show: Show | null, now: number) {
+  const month = monthOf(now);
+  const dedupe = id ? prefix + 'event:' + login + ':' + event.type + ':' + id : '';
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const raw = await read(profiles, login);
+    const p: Profile = raw ? JSON.parse(raw) : { all: {}, month, monthly: {}, show: 0, session: {} };
+    if (p.month !== month) { p.month = month; p.monthly = {}; }
+    if (show && p.show !== show.start) { p.show = show.start; p.session = {}; }
+    const totals = show ? [p.all, p.monthly, p.session] : [p.all, p.monthly];
+    const arrival = event.type === 'chat' && show && !p.session.visits;
+    const previousChat = p.all.lastChat;
+    if (arrival) {
+      p.firstChat ??= now;
+      p.streak = p.lastVisit === show.previous ? (p.streak ?? 0) + 1 : 1;
+      p.lastVisit = show.start;
+      for (const stats of totals) {
+        add(stats, 'visits');
+        stats.longest = Math.max(stats.longest ?? 0, p.streak);
+        if (event.first) add(stats, 'first');
+        if (now - show.start <= 600_000) add(stats, 'early');
+      }
+    }
+    const gifts = unpairedGifts(p, event, now);
+    for (const stats of totals) apply(stats, event, now, gifts);
+    const monthly = JSON.stringify([login, p.monthly]);
+    const session = show ? JSON.stringify([login, p.session]) : '';
+    if (hasRedisStorage()) {
+      const result = Number(await redisCommand(['EVAL', commit, 4, profiles, monthlyKey(month), sessionKey(p.show), dedupe,
+        login, raw, JSON.stringify(p), monthly, session, dedupe]));
+      if (result === -1) return;
+      if (!result) continue;
+    } else {
+      if (memory.get(profiles + '/' + login) !== (raw || undefined)) continue;
+      if (dedupe && memory.has(dedupe)) return;
+      if (dedupe) memory.set(dedupe, '1');
+      memory.set(profiles + '/' + login, JSON.stringify(p));
+      memory.set(monthlyKey(month) + '/' + login, monthly);
+      if (show) memory.set(sessionKey(p.show) + '/' + login, session);
+    }
+    if (arrival) return entrance(login, p, event, now, previousChat);
+    return;
+  }
+  throw new Error('Recognition update busy');
+}
+
+export async function recordActivity(username: string, event: Activity, id: string) {
+  const login = username.toLowerCase();
+  if (!validViewer(login)) return;
+  try {
+    const show = await currentShow();
+    const live = show && !show.ended && Date.now() - show.seen < 120_000;
+    if (!live && (event.type === 'songs' || event.type === 'chat')) return;
+    return await update(login, event, id, live ? show : null, Date.now());
+  } catch {
+    // Recognition must never abort a payout, song handoff or webhook.
+    console.warn('Could not record viewer activity', event.type);
+  }
+}
+
+export async function recordCasinoRound(round: string, bets: { login: string; profit: number }[]) {
+  const totals = new Map<string, number>();
+  for (const bet of bets) totals.set(bet.login, (totals.get(bet.login) ?? 0) + bet.profit);
+  await Promise.all(Array.from(totals, ([login, profit]) => recordActivity(login, { type: 'casino', profit }, round)));
+}
+
+type Category = { title: string; key: keyof Totals | 'accuracy'; threshold: number; label: string };
+const categories: Category[] = [
+  { title: 'Resident DJ', key: 'songs', threshold: 3, label: 'requests played' },
+  { title: 'Music Historian', key: 'music', threshold: 3, label: '90s music trivia wins' },
+  { title: 'High Roller', key: 'bigWin', threshold: 500, label: 'chips won in a round' },
+  { title: 'Comeback King', key: 'comeback', threshold: 100, label: 'chips won back' },
+  { title: 'The Professor', key: 'accuracy', threshold: 70, label: '% trivia accuracy' },
+  { title: 'The Closer', key: 'closers', threshold: 1, label: 'bounties closed' },
+  { title: 'The Plug', key: 'gifts', threshold: 1, label: 'subs gifted' },
+  { title: 'The Recruiter', key: 'raids', threshold: 1, label: 'raids brought in' },
+  { title: 'Night Owl', key: 'late', threshold: 3, label: 'streams in the closing minutes' },
+  { title: 'Early Bird', key: 'early', threshold: 3, label: 'early arrivals' },
+  { title: 'Channel OG', key: 'og', threshold: 1, label: 'year or more following' },
+  { title: 'First In', key: 'first', threshold: 3, label: 'first chats' },
+  { title: 'Regular', key: 'visits', threshold: 5, label: 'streams attended' },
+  { title: 'On a Roll', key: 'longest', threshold: 3, label: 'streams in a row' },
+  { title: 'Trivia Ace', key: 'wins', threshold: 5, label: 'trivia wins' },
+  { title: 'Crowd Favorite', key: 'viewer', threshold: 1, label: 'Viewer of the Stream awards' },
+];
+
+function value(stats: Totals, key: Category['key']) {
+  if (key !== 'accuracy') return stats[key] ?? 0;
+  return stats.answers && stats.answers >= 5 ? 100 * (stats.correct ?? 0) / stats.answers : 0;
+}
+function describe(stats: Totals, category: Category) {
+  const number = Math.round(value(stats, category.key));
+  return number + (category.key === 'accuracy' ? '' : ' ') + category.label;
+}
+function earned(stats: Totals) {
+  return categories.filter(c => value(stats, c.key) >= c.threshold);
+}
+
+function entrance(username: string, p: Profile, event: Extract<Activity, { type: 'chat' }>, now: number, last?: number) {
+  const visits = p.all.visits ?? 1;
+  const streak = p.streak ?? 1;
+  const firstDay = transcriptDate(new Date(p.firstChat!));
+  const today = transcriptDate(new Date(now));
+  const years = Number(today.slice(0, 4)) - Number(firstDay.slice(0, 4));
+  const titles = earned(p.all);
+  const title = titles.length ? titles[(visits - 1) % titles.length] : undefined;
+  const facts = [
+    ...titles.filter(c => c.key !== 'og').map(c => describe(p.all, c)),
+    ...(streak >= 2 ? [streak + ' streams in a row'] : []),
+    ...(visits >= 2 ? [visits + ' streams with the crew'] : []),
+  ];
+  let detail = '';
+  if (event.firstTime) detail = 'First time in chat! Welcome to the crew.';
+  else if (years > 0 && today.slice(5) === firstDay.slice(5)) detail = years + (years === 1 ? ' year' : ' years') + ' since your first recorded chat!';
+  else if (last && now - last >= 14 * 86_400_000) detail = 'Welcome back! Good to see you in chat again.';
+  else if ([5, 10, 25, 50, 75].includes(visits) || visits % 100 === 0) detail = 'That makes ' + visits + ' streams together!';
+  else if (event.first) detail = 'First one in chat this stream!';
+  else if (facts.length) detail = 'Welcome back! ' + facts[(visits - 1) % facts.length] + '.';
+  else if (title) detail = 'A year or more following the channel. Appreciate you!';
+  if (detail) return { username, title: title?.title ?? 'Welcome', detail };
+}
+
+export async function recordBook(login: string, titlesOnly = false) {
+  const raw = await read(profiles, login);
+  if (!raw) return 'Your record book starts when you join chat during a live stream.';
+  const p = JSON.parse(raw) as Profile;
+  const stats = p.all;
+  const titles = earned(stats).map(c => c.title);
+  if (titlesOnly) return titles.length ? 'Titles: ' + titles.join(' · ') : 'No titles yet. Join 3 streams in a row to earn On a Roll.';
+  const show = await currentShow();
+  const streak = show && p.lastVisit !== show.start && (show.ended || p.lastVisit !== show.previous) ? 0 : p.streak ?? 0;
+  const parts = [
+    (stats.visits ?? 0) + ' streams',
+    'streak ' + streak + ' (best ' + (stats.longest ?? 0) + ')',
+    'first in ' + (stats.first ?? 0) + ' · early ' + (stats.early ?? 0) + ' · late ' + (stats.late ?? 0),
+    'requests played ' + (stats.songs ?? 0),
+    'trivia wins ' + (stats.wins ?? 0) + ' (90s music ' + (stats.music ?? 0) + ')',
+    stats.answers ? '!answer ' + (stats.correct ?? 0) + '/' + stats.answers + ' correct (' + Math.round(100 * (stats.correct ?? 0) / stats.answers) + '%)' : '',
+    'bounties closed ' + (stats.closers ?? 0),
+    'best win ' + (stats.bigWin ?? 0) + ' · comeback ' + (stats.comeback ?? 0),
+    'gifted subs ' + (stats.gifts ?? 0) + ' · raids ' + (stats.raids ?? 0),
+    stats.viewer ? 'Viewer of the Stream ×' + stats.viewer : '',
+    p.firstChat ? 'first recorded chat ' + transcriptDate(new Date(p.firstChat)) : '',
+    titles.length ? '!elroyrecords titles' : '',
+  ];
+  return parts.filter(Boolean).join(' • ');
+}
+
+async function monthlyAwards(now: number) {
+  const month = monthOf(now);
+  const [y, m] = month.split('-').map(Number);
+  const previous = new Date(Date.UTC(y, m - 2, 15)).toISOString().slice(0, 7);
+  const entrants = await rows(monthlyKey(previous));
+  const awards: Award[] = [];
+  for (const category of categories) {
+    if (category.key === 'og') continue;
+    const winner = entrants.filter(([, stats]) => value(stats, category.key) > 0)
+      .sort(([a, x], [b, y]) => value(y, category.key) - value(x, category.key) || a.localeCompare(b))[0];
+    if (winner) awards.push({ username: winner[0], title: category.title, detail: describe(winner[1], category) });
+  }
+  return awards;
+}
+
+function participation(stats: Totals) {
+  // Cap each category so high message volume or a large gift cannot buy the award.
+  return Math.min(3, stats.chat ?? 0) + 2 * Number(Boolean(stats.answers || stats.wins))
+    + 2 * Number(Boolean(stats.songs)) + 2 * Number(Boolean(stats.casino))
+    + Number(Boolean(stats.early)) + Number(Boolean(stats.raids || stats.gifts));
+}
+
+async function finish(show: Show) {
+  const participants = (await rows(sessionKey(show.start))).filter(([, stats]) => stats.visits);
+  const late = participants.filter(([, stats]) => show.seen - show.start >= 1_200_000 && show.seen - (stats.lastChat ?? 0) <= 600_000);
+  for (let i = 0; i < late.length; i += 10) {
+    await Promise.all(late.slice(i, i + 10).map(([name]) => update(name, { type: 'late' }, String(show.start), null, show.seen)));
+  }
+  const leader = participants.sort(([a, x], [b, y]) => participation(y) - participation(x) || a.localeCompare(b))[0];
+  if (!leader) return;
+  const [username, stats] = leader;
+  await update(username, { type: 'viewer' }, String(show.start), null, show.seen);
+  const activities = ['chat'];
+  if (stats.answers || stats.wins) activities.push('trivia');
+  if (stats.songs) activities.push('music');
+  if (stats.casino) activities.push('games');
+  if (stats.raids || stats.gifts) activities.push('support');
+  return { username, title: 'Viewer of the Stream', detail: 'Thanks for showing up for ' + activities.join(' + ') + '!' };
+}
+
+export async function syncShow(live: boolean, startedAt: number, announce: boolean) {
+  const now = Date.now();
+  const old = await currentShow();
+  const same = old && (startedAt ? old.start === startedAt : !old.ended && now - old.seen < 120_000);
+  if (!live && (!old || old.ended)) return {};
+  const show: Show = live
+    ? { start: same ? old.start : startedAt || now, previous: same ? old.previous : old?.start ?? 0, seen: now }
+    : { ...old!, ended: true };
+  const winner = old && !old.ended && (!live || !same) ? await finish(old) : undefined;
+  if (hasRedisStorage()) await redisCommand(['SET', showKey, JSON.stringify(show)]);
+  else memory.set(showKey, JSON.stringify(show));
+  if (!live && winner && announce && await takeOnce('winner:' + show.start, 604800)) return { winner };
+  if (live && announce && now - show.start >= 60_000 && await takeOnce('awards:' + monthOf(now), 3_456_000)) {
+    const awards = await monthlyAwards(now);
+    if (awards.length) return { awards };
+  }
+  return {};
+}
+
+export async function attend(username: string, firstTime: boolean, og: boolean | Promise<boolean>) {
+  const show = await currentShow();
+  if (!show || show.ended || Date.now() - show.seen >= 120_000 || !validViewer(username)) return;
+  const first = await takeOnce('first:' + show.start, 604800);
+  return update(username, { type: 'chat', firstTime, first, og: await og }, '', show, Date.now());
+}

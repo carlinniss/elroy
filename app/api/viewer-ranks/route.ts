@@ -20,9 +20,10 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const login = typeof body?.username === 'string' ? body.username.toLowerCase() : '';
   if (!/^[a-z0-9_]{1,25}$/.test(login) || isOffensiveUsername(login)) return new Response(null, { status: 400 });
-  const scores = await creditChat(login);
+  const scores = body.command === true ? { chat: 0, regulars: 0 } : await creditChat(login);
   if (scores && body.live === true) {
-    const card = await automaticSpotlight(login, typeof body.userId === 'string' ? body.userId : undefined, scores);
+    const card = await automaticSpotlight(login, typeof body.userId === 'string' ? body.userId : undefined, scores,
+      body.firstTime === true, body.announce !== false);
     if (card) return Response.json(card);
   }
   return new Response(null, { status: 204 });

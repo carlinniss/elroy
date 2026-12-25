@@ -6,7 +6,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  */
 export type BotCommandId =
   | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'spotlight'
-  | 'trivia' | 'leaderboard'
+  | 'trivia' | 'leaderboard' | 'answer' | 'records'
   | 'chips' | 'bjtop' | 'loan' | 'debt' | 'give' | 'season'
   | 'bj' | 'bet' | 'hit' | 'stand' | 'double' | 'table' | 'dare' | 'bjstop'
   | 'roulette' | 'rbet' | 'rtable' | 'rstop'
@@ -47,6 +47,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
       },
       { id: 'ranks', command: '!elroyranks', description: 'See the monthly top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
       { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points.' },
+      { id: 'records', command: '!elroyrecords', description: 'Your attendance streak, music, games and personal bests. Add titles to see the titles you’ve earned.', example: '!elroyrecords titles' },
       { id: 'spotlight', command: '!elroyspotlight', audience: 'mod', description: 'Celebrate a viewer in chat and on screen.', example: '!elroyspotlight @viewer' },
       { id: 'bounty', command: '!elroybounty', description: 'Start or check the daily team trivia challenge while live. Five wins from at least three players in 45 minutes earns each contributor 100 OG chips.' },
       {
@@ -64,6 +65,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
     title: 'Trivia & leaderboards',
     summary: 'Trivia is off by default — type !trivia in chat to start a round (5-minute answer window with hints).',
     commands: [
+      { id: 'answer', command: '!answer', description: 'Send a trivia guess. Your first !answer per round counts toward accuracy. Five rounds qualify you for the monthly award.', example: '!answer your guess' },
       {
         id: 'trivia', command: '!trivia',
         description: 'Start a trivia round while live. Optional category: cannabis, freaky, or music90s.',
@@ -275,7 +277,8 @@ const CHAT_HELP_TEASERS = [
   'Chat can start a crew challenge! Type !elroybounty, then !trivia. Win five rounds with at least three different winners before time runs out and each contributor earns 100 OG chips.',
   'Your turn to deal. Type !bj to open blackjack or grab a seat, then !bet 50 when betting opens. On your turn, type !hit for a card or !stand to hold.',
   'Who’s been holding down chat this month? Type !elroyranks for chat points, !elroyranks regulars for days chatting, or !elroyranks trivia for trivia points.',
-  'Got a music head in the room? Type !trivia music90s to start a round. Put your answer straight in chat. First correct answer takes the points.',
+  'Got a music head in the room? Type !trivia music90s to start a round. Type !answer followed by your guess. First correct answer takes the points.',
+  'Check your streak and personal bests with !elroyrecords. Type !elroyrecords titles to see what you’ve earned.',
   'Anyone can open roulette. Type !roulette, then !rbet red 50 to put 50 play-money chips on red. Type !chips to see your stack.',
   'Feeling lucky? Type !pick3 to open a draw, then !p3bet straight 420 10 to play 420 in that exact order for 10 chips. For four digits, try !pick4 and !p4bet straight 1234 10.',
   'How long have you been with the crew? Type !elroystats to see your follow date, days in chat and monthly points.',

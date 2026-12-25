@@ -11,6 +11,7 @@ import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import { fetchSpotifyNowPlaying, spotifyUserFetch, type SpotifyNowPlayingSnapshot } from '@/lib/spotify';
 import { getFollowInfo } from '@/lib/twitch-mod';
 import { SONG_REQUEST_INVITE } from '@/lib/bot-commands';
+import { recordActivity } from '@/lib/recognition';
 
 const STATE_KEY = 'elroy:sr:state';
 export const MAX_QUEUE = 20;
@@ -44,6 +45,7 @@ export type SongRequest = {
   requestedBy: string;
   requestedByDisplay: string;
   requestedAt: number;
+  credited?: boolean;
   /** Already brought back once after an accidental skip. */
   recovered?: boolean;
 };
@@ -616,6 +618,11 @@ async function tickSongRequests(
   const now = snapshot ?? await fetchSpotifyNowPlaying();
   if (!now.connected || (state.pinnedDevice && state.pinnedDevice !== now.deviceId)) return { messages: [], requestedBy: null, intro: null };
   const plan = planSongRequestTick(state, now);
+  if (now.playing && plan.state.playing && isSameTrack(plan.state.playing, now.track) && !plan.state.playing.credited) {
+    const song = plan.state.playing;
+    await recordActivity(song.requestedBy, { type: 'songs' }, song.id);
+    song.credited = true;
+  }
   const messages = [...(pendingOutbox?.messages ?? []), ...plan.messages];
   let intro: SongRequest | null = pendingOutbox?.intro ?? null;
 

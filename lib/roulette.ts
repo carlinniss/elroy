@@ -7,6 +7,7 @@ import {
   settlePlayerChips,
 } from '@/lib/blackjack';
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
+import { recordCasinoRound } from '@/lib/recognition';
 
 export const BETTING_MS = 45_000;
 
@@ -236,6 +237,9 @@ async function settleBets(table: RouletteTable): Promise<{ table: RouletteTable;
     }
   }
 
+  await recordCasinoRound('roulette:' + table.roundId, table.bets.map(bet => ({
+    login: bet.login, profit: bet.amount * (betWins(bet, result) ? payoutMultiplier(bet) - 1 : -1),
+  })));
   messages.push('🎡 Round over — !roulette for the next spin.');
   return { table: { ...idleTable(), lastResult: result }, messages };
 }

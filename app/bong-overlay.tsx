@@ -115,11 +115,18 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     question: string;
     points: number;
     endsAt: number;
+    hint?: string;
     winner?: string;
     answer?: string;
   } | null>(null);
   const [widgetTrack, setWidgetTrack] = useState<TrackCard | null>(null);
   const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
+  const [monthlyAwards, setMonthlyAwards] = useState<Spotlight[]>([]);
+  useEffect(() => {
+    if (spotlight || widgetTrivia || !monthlyAwards.length) return;
+    setSpotlight(monthlyAwards[0]);
+    setMonthlyAwards(monthlyAwards.slice(1));
+  }, [monthlyAwards, spotlight, widgetTrivia]);
   useEffect(() => {
     if (!spotlight || widgetTrivia) return;
     const hide = setTimeout(() => setSpotlight(null), 12_000);
@@ -260,10 +267,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     askedAt: number;
     answered: boolean;
     lastCountdownMinute: number;
+    guesses: string[];
   } | null>(null);
   const triviaAskInFlightRef = useRef(false);
   const sessionChatRef = useRef<Array<{ user: string; text: string; at: number }>>([]);
   const streamStartedAtRef = useRef<number | null>(null);
+  const twitchStart = useRef('');
   const shutElroyPowerUpIdRef = useRef<string | null>(null);
   const rewardIdsRef = useRef<{ roast?: string; ask?: string }>({});
   const powerupPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -592,6 +601,14 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     }
   }, [controlHeaders, rememberElroyOutbound]);
 
+  const recognition = useCallback(async (body: Record<string, unknown>) => {
+    const res = await fetch('/api/recognition', {
+      method: 'POST', headers: controlHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body),
+    });
+    if (res.status !== 200) return null;
+    return res.json() as Promise<{ winner?: Spotlight; awards?: Spotlight[]; detail?: string }>;
+  }, [controlHeaders]);
+
   const readRanks = useCallback(async (): Promise<ViewerRanks> => {
     const res = await fetch('/api/viewer-ranks', { headers: controlHeaders(), cache: 'no-store' });
     if (!res.ok) throw new Error('Rankings unavailable');
@@ -621,14 +638,19 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
   const celebrateViewer = (card: Spotlight) => {
     if (isFullyMuted()) return;
-    setSpotlight(card);
-    void sayChat('🎉 Big love to @' + card.username + '! ' + card.detail);
+    setSpotlight(prev => card.quiet && prev ? prev : card);
+    if (!card.quiet) void sayChat('🎉 Big love to @' + card.username + '! ' + card.detail);
   };
 
-  const communityCommand = async (command: 'ranks' | 'bounty' | 'stats' | 'spotlight', arg: string) => {
+  const communityCommand = async (command: 'ranks' | 'bounty' | 'stats' | 'spotlight' | 'records', arg: string, titles = false) => {
     if (Date.now() - lastCommunityCommand.current < 5000) return;
     lastCommunityCommand.current = Date.now();
     try {
+      if (command === 'records') {
+        const book = await recognition({ action: 'records', username: arg, titles });
+        if (!book?.detail) throw new Error();
+        return void sayChat('@' + arg + ' • ' + book.detail);
+      }
       if (command === 'stats' || command === 'spotlight') {
         const login = arg.toLowerCase().replace(/^@/, '');
         if (!/^[a-z0-9_]{1,25}$/.test(login) || rankingBots.has(login) || isOffensiveUsername(login)) {
@@ -789,6 +811,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     try {
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
         startedAt: streamStartedAtRef.current,
+        twitchStart: twitchStart.current,
+        trivia: activeTriviaRef.current?.answered ? null : activeTriviaRef.current,
         lastInviteAt: lastInviteAt.current,
         lastHelpAt: lastCommandHelpAtRef.current,
         savedAt: Date.now(),
@@ -802,6 +826,9 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const clearStreamSession = useCallback(() => {
     sessionChatRef.current = [];
     streamStartedAtRef.current = null;
+    twitchStart.current = '';
+    activeTriviaRef.current = null;
+    setWidgetTrivia(null);
     recentTriviaHistoryRef.current = [];
     if (typeof window !== 'undefined') {
       try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
@@ -815,6 +842,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       if (!raw) return;
       const parsed = JSON.parse(raw) as {
         startedAt?: number;
+        twitchStart?: string;
+        trivia?: typeof activeTriviaRef.current;
         lastInviteAt?: number;
         lastHelpAt?: number;
         savedAt?: number;
@@ -832,6 +861,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       }
       if (parsed.startedAt && Array.isArray(parsed.messages)) {
         streamStartedAtRef.current = parsed.startedAt;
+        twitchStart.current = parsed.twitchStart ?? '';
+        const active = parsed.trivia;
+        if (active && !active.answered && Date.now() < active.askedAt + TRIVIA_ANSWER_WINDOW_MS) {
+          activeTriviaRef.current = active;
+          setWidgetTrivia({ category: active.category, question: active.question, points: active.points, endsAt: active.askedAt + TRIVIA_ANSWER_WINDOW_MS });
+        }
         lastInviteAt.current = parsed.lastInviteAt ?? 0;
         lastCommandHelpAtRef.current = parsed.lastHelpAt ?? Date.now();
         sessionChatRef.current = parsed.messages.slice(0, SESSION_CHAT_MAX);
@@ -951,6 +986,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, [persistStreamSession]);
 
   const fetchStreamStatus = useCallback(async () => {
+    let startedAt = '';
     let streamStatus: 'live' | 'offline' | 'unknown' = 'unknown';
     let viewerCount: number | null = null;
     let title = streamTitleRef.current;
@@ -958,6 +994,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     try {
       const res = await fetch(`/api/twitch/stream?t=${Date.now()}`, { cache: 'no-store' });
       const data = await res.json();
+      if (typeof data.started_at === 'string') startedAt = data.started_at;
       if (res.ok && (data.status === 'live' || data.status === 'offline' || data.status === 'unknown')) {
         streamStatus = data.status;
         if (typeof data.viewer_count === 'number') viewerCount = data.viewer_count;
@@ -977,7 +1014,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     streamTitleRef.current = title;
     streamGameRef.current = gameName;
     const isLive = streamStatus === 'live';
-    return { isLive, streamStatus, viewerCount, title, gameName };
+    return { isLive, streamStatus, viewerCount, title, gameName, startedAt };
   }, []);
 
   const sampleSessionChat = useCallback((maxLines = 120) => {
@@ -1368,6 +1405,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const handleRaid = useCallback(async (login: string, viewers: number) => {
     if (!login.trim()) return;
     if (shouldSkipDuplicateCelebration(`raid:${login.toLowerCase()}`, 60_000)) return;
+    void recognition({ action: 'raid', username: login }).catch(() => {});
     try {
       await fetch('/api/twitch/shoutout', {
         method: 'POST',
@@ -1378,7 +1416,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       console.warn('Raid shoutout failed', error);
     }
     celebrate('raid', login, String(viewers));
-  }, [celebrate, controlHeaders, shouldSkipDuplicateCelebration]);
+  }, [celebrate, controlHeaders, recognition, shouldSkipDuplicateCelebration]);
 
   const pollNewFollowers = useCallback(async () => {
     try {
@@ -1554,18 +1592,38 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     persistStreamSession();
   }, [buildStreamGreetingPrompt, persistStreamSession, queueBongLogic]);
 
-  const onStreamEnded = useCallback(() => {
+  const onStreamEnded = useCallback((winner?: Spotlight) => {
     const summaryPrompt = buildStreamSummaryPrompt();
+    if (winner) setSpotlight(winner);
+    setMonthlyAwards([]);
+    setWidgetTrivia(null);
+    activeTriviaRef.current = null;
     responseQueueRef.current = responseQueueRef.current
-      .then(() => processBongLogic(buildStreamGoodbyePrompt()))
+      .then(async () => {
+        if (winner) await sayChat('🏆 Viewer of the Stream: @' + winner.username + '! ' + winner.detail);
+        else await processBongLogic(buildStreamGoodbyePrompt());
+      })
       .then(() => processBongLogic(summaryPrompt))
       .then(() => { clearStreamSession(); })
       .catch((e) => { console.error(e); });
-  }, [buildStreamGoodbyePrompt, buildStreamSummaryPrompt, clearStreamSession, processBongLogic]);
+  }, [buildStreamGoodbyePrompt, buildStreamSummaryPrompt, clearStreamSession, processBongLogic, sayChat]);
 
   const pollStreamLive = useCallback(async () => {
     const wasLive = streamLiveRef.current;
-    const { isLive, viewerCount, title, gameName } = await fetchStreamStatus();
+    const { isLive, streamStatus, startedAt, viewerCount, title, gameName } = await fetchStreamStatus();
+    if (streamStatus === 'unknown') return;
+    if (isLive && startedAt) {
+      if (twitchStart.current && twitchStart.current !== startedAt) clearStreamSession();
+      twitchStart.current = startedAt;
+    }
+    const awards = isLive || wasLive || streamStartedAtRef.current
+      ? await recognition({ action: 'stream', live: isLive, startedAt: twitchStart.current, announce: !isFullyMuted() }).catch(() => null)
+      : null;
+    if (awards?.awards?.length && !isFullyMuted()) {
+      setMonthlyAwards(awards.awards.map(card => ({ ...card, title: 'Monthly award · ' + card.title })));
+      const winners = awards.awards.slice(0, 3).map(card => card.title + ' @' + card.username);
+      void sayChat('🏆 Last month’s awards! ' + winners.join(' · ') + '. Congrats to the whole crew! Check your titles with !elroyrecords titles.');
+    }
     streamLiveRef.current = isLive;
     const metaBits = [
       isLive && viewerCount != null ? `LIVE (~${viewerCount})` : isLive ? 'LIVE' : 'offline',
@@ -1580,12 +1638,14 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     if (!wasLive && isLive) {
       onStreamStarted(viewerCount);
     } else if (wasLive && !isLive) {
-      onStreamEnded();
+      onStreamEnded(awards?.winner);
+    } else if (!isLive && streamStartedAtRef.current) {
+      clearStreamSession();
     } else if (isLive) {
       // Keep the session's savedAt fresh during quiet stretches so a reload mid-stream still resumes.
       persistStreamSession();
     }
-  }, [fetchStreamStatus, onStreamEnded, onStreamStarted, persistStreamSession]);
+  }, [fetchStreamStatus, onStreamEnded, onStreamStarted, persistStreamSession, recognition, clearStreamSession, sayChat]);
 
   const expireTriviaIfNeeded = useCallback(() => {
     const active = activeTriviaRef.current;
@@ -1594,11 +1654,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
     activeTriviaRef.current = null;
     setWidgetTrivia(null);
+    persistStreamSession();
     void postTwitchAnnounce(
       `⏰ Trivia time's up! Nobody got it — the answer was ${active.displayAnswer}.`,
       'purple',
     );
-  }, [postTwitchAnnounce]);
+  }, [postTwitchAnnounce, persistStreamSession]);
 
   const announceTriviaCountdown = useCallback(() => {
     const active = activeTriviaRef.current;
@@ -1614,7 +1675,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     active.lastCountdownMinute = minuteBucket;
     const remainingMs = TRIVIA_ANSWER_WINDOW_MS - elapsedMs;
     const remainingMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
-    const countdownPrefix = `⏳ ${remainingMinutes} minute${remainingMinutes === 1 ? '' : 's'} left! `;
+    const countdownPrefix = `⏳ ${remainingMinutes} minute${remainingMinutes === 1 ? '' : 's'} left! Type !answer your guess. `;
     const hint = buildTriviaProgressHint(
       active.answers,
       minuteBucket,
@@ -1623,11 +1684,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         maxLength: 500 - countdownPrefix.length,
       },
     );
-    void postTwitchAnnounce(
-      `⏳ ${remainingMinutes} minute${remainingMinutes === 1 ? '' : 's'} left! ${hint}`,
-      'primary',
-    );
-  }, [postTwitchAnnounce]);
+    setWidgetTrivia(prev => prev ? { ...prev, hint } : null);
+    persistStreamSession();
+    void postTwitchAnnounce(countdownPrefix + hint, 'primary');
+  }, [postTwitchAnnounce, persistStreamSession]);
 
   const askCannabisTrivia = useCallback(async (options?: {
     category?: TriviaCategory;
@@ -1685,7 +1745,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         ...recentTriviaHistoryRef.current,
         { category: picked.category, question: picked.question, id: picked.id },
       ].slice(-40);
-      persistStreamSession();
       activeTriviaRef.current = {
         category: picked.category,
         question: picked.question,
@@ -1695,7 +1754,9 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         askedAt: Date.now(),
         answered: false,
         lastCountdownMinute: 0,
+        guesses: [],
       };
+      persistStreamSession();
 
       const roundPoints = Math.max(1, Number(picked.points) || 1);
       if (widgetTriviaTimerRef.current) clearTimeout(widgetTriviaTimerRef.current);
@@ -1707,7 +1768,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       });
       const requestNote = options?.requestedBy ? ` (requested by @${options.requestedBy})` : '';
       void postTwitchAnnounce(
-        `${triviaIntroFor(picked.category)} ${picked.question} — first correct answer gets ${roundPoints} point${roundPoints === 1 ? '' : 's'}!${requestNote}`,
+        `${triviaIntroFor(picked.category)} Type !answer followed by your guess. ${picked.question} — first correct answer gets ${roundPoints} point${roundPoints === 1 ? '' : 's'}!${requestNote}`,
         'orange',
       );
     } finally {
@@ -1737,7 +1798,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       return;
     }
     if (activeTriviaRef.current && !activeTriviaRef.current.answered) {
-      void sayChat(`@${username} trivia's already live — jump in!`);
+      void sayChat(`@${username} trivia's live! Type !answer followed by your guess.`);
       return;
     }
     const category = parseTriviaCategoryRequest(rawMessage);
@@ -1964,6 +2025,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     if (!active || active.answered) return;
 
     active.answered = true;
+    persistStreamSession();
     lastTriviaAtRef.current = Date.now();
 
     let totalWins = 1;
@@ -1983,9 +2045,11 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       console.warn('Trivia score update failed', error);
     }
 
-    setWidgetTrivia((prev) => (prev ? { ...prev, winner: username, answer: active.displayAnswer } : prev));
-    if (widgetTriviaTimerRef.current) clearTimeout(widgetTriviaTimerRef.current);
-    widgetTriviaTimerRef.current = setTimeout(() => setWidgetTrivia(null), 10_000);
+    if (activeTriviaRef.current === active) {
+      setWidgetTrivia((prev) => (prev ? { ...prev, winner: username, answer: active.displayAnswer } : prev));
+      if (widgetTriviaTimerRef.current) clearTimeout(widgetTriviaTimerRef.current);
+      widgetTriviaTimerRef.current = setTimeout(() => setWidgetTrivia(null), 10_000);
+    }
     void sayChat(
       `🎉 @${username} got it FIRST! Correct — ${active.displayAnswer}. (+${awardedPoints} point${awardedPoints === 1 ? '' : 's'} • ${totalWins} total)`,
     );
@@ -1998,19 +2062,25 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       category: active.category,
       totalWins,
     }, controlHeaders());
-  }, [controlHeaders, queueBongLogic, sayChat]);
+  }, [controlHeaders, queueBongLogic, sayChat, persistStreamSession]);
 
-  const tryHandleTriviaAnswer = useCallback((username: string, message: string) => {
+  const tryHandleTriviaAnswer = useCallback((username: string, message: string, explicit = false) => {
     if (isFullyMuted()) return false;
-    if (mentionsElroy(message)) return false;
+    if (!explicit && mentionsElroy(message)) return false;
     const active = activeTriviaRef.current;
     if (!active || active.answered) return false;
     if (Date.now() - active.askedAt > TRIVIA_ANSWER_WINDOW_MS) return false;
-    if (!matchesTriviaAnswer(message, active.answers)) return false;
+    const correct = matchesTriviaAnswer(message, active.answers);
+    if (explicit && message && !active.guesses.includes(username)) {
+      active.guesses.push(username);
+      persistStreamSession();
+      void recognition({ action: 'answer', username, round: String(active.askedAt), correct }).catch(() => {});
+    }
+    if (!correct) return false;
 
     awardTriviaWinner(username);
     return true;
-  }, [awardTriviaWinner]);
+  }, [awardTriviaWinner, persistStreamSession, recognition]);
 
   const tryRoastTriviaCheat = useCallback((username: string, displayName: string, message: string) => {
     if (isFullyMuted()) return false;
@@ -2750,13 +2820,18 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
       if (isElroyChatSpeaker(t, normalizedUser, normalizedChannel, m)) return;
 
-      if (t.username && !isBroadcaster && !rankingBots.has(normalizedUser) && !m.trimStart().startsWith('!') && m.trim()) {
+      const commandOnly = m.trimStart().startsWith('!');
+      if (t.username && !isBroadcaster && !rankingBots.has(normalizedUser) && m.trim() && (!commandOnly || streamLiveRef.current)) {
         const now = Date.now();
-        if (now - (lastRankCredit.current.get(normalizedUser) ?? 0) >= 10_000) {
-          lastRankCredit.current.set(normalizedUser, now);
-          const live = streamLiveRef.current && !isFullyMuted();
+        const creditKey = (streamLiveRef.current ? 'live:' : 'offline:') + (commandOnly ? 'cmd:' : '') + normalizedUser;
+        if (now - (lastRankCredit.current.get(creditKey) ?? 0) >= 10_000) {
+          lastRankCredit.current.set(creditKey, now);
+          const first = (t as Record<string, unknown>)['first-msg'];
+          const round = activeTriviaRef.current;
+          const announce = !isFullyMuted() && !commandOnly && (!round || round.answered) && !mentionsElroy(m);
           void fetch('/api/viewer-ranks', { method: 'POST', headers: controlHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ username: normalizedUser, userId: t['user-id'], live }) })
+            body: JSON.stringify({ username: normalizedUser, userId: t['user-id'], live: streamLiveRef.current,
+              announce, command: commandOnly, firstTime: first === true || first === '1' }) })
             .then(async res => {
               if (res.status !== 200) return;
               const card: Spotlight = await res.json();
@@ -2820,6 +2895,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       switch (command.id) {
         case 'ranks': case 'bounty': return void communityCommand(command.id, arg);
         case 'stats': return void communityCommand('stats', normalizedUser);
+        case 'records': return void communityCommand('records', normalizedUser, arg.toLowerCase() === 'titles');
+        case 'answer': return void tryHandleTriviaAnswer(normalizedUser, arg, true);
         case 'spotlight': return isMod ? void communityCommand('spotlight', arg) : undefined;
         case 'leaderboard': return void announceTriviaLeaderboard(username);
         case 'season': return void announceTriviaSeason(username);
@@ -2914,6 +2991,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     });
 
     client.on('subgift', (_channel, username, _streakMonths, recipient, _methods, userstate) => {
+      void recognition({ action: 'gift', username, id: userstate.id || username + ':' + recipient + ':' + Date.now() }).catch(() => {});
       celebrate('sub', username, formatSubCelebrationDetail({
         kind: 'gift',
         giftRecipient: recipient,
@@ -2972,7 +3050,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       startChannelEventPolling();
       void pollBotControls();
       startStreamMonitoring();
-      void pollStreamLive();
     } catch (error) {
       console.error('Elroy failed to connect', error);
       await releaseBotSessionLock();
@@ -3136,7 +3213,7 @@ function OverlayWidgets({
 }: {
   spotlight: Spotlight | null;
   rankCard: { title: string; rows: ViewerRanks['chat'] } | null;
-  trivia: { category: TriviaCategory; question: string; points: number; endsAt: number; winner?: string; answer?: string } | null;
+  trivia: { category: TriviaCategory; question: string; points: number; endsAt: number; winner?: string; answer?: string; hint?: string } | null;
   track: TrackCard | null;
   tables: { blackjack: boolean; roulette: boolean; pick3: boolean; pick4: boolean };
   now: number;
@@ -3179,17 +3256,18 @@ function OverlayWidgets({
             <span>{TRIVIA_CATEGORY_LABEL[trivia.category] ?? 'Trivia'} · {trivia.points} pt{trivia.points === 1 ? '' : 's'}</span>
             {trivia.winner ? null : <span style={{ fontVariantNumeric: 'tabular-nums', color: secondsLeft <= 60 ? '#FCA5A5' : '#FDE68A' }}>{clock}</span>}
           </div>
-          <div style={{ fontSize: 24, lineHeight: 1.3, marginTop: 6, fontWeight: 600 }}>{trivia.question}</div>
+          <div style={{ fontSize: 24, lineHeight: 1.3, marginTop: 6, fontWeight: 600, overflowWrap: 'anywhere' }}>{trivia.question}</div>
+          {trivia.hint && !trivia.winner ? <div style={{ fontSize: 17, color: '#FDE68A', marginTop: 8 }}>{trivia.hint}</div> : null}
           <div style={{ fontSize: 16, marginTop: 8, color: trivia.winner ? '#86EFAC' : 'rgba(255,255,255,0.7)' }}>
             {trivia.winner
               ? `🎉 ${trivia.winner} got it — ${trivia.answer}`
-              : 'First correct answer in chat wins'}
+              : <>Type <strong style={{ color: '#86EFAC' }}>!answer your guess</strong> in chat · First correct wins</>}
           </div>
         </div>
       ) : null}
       {spotlight && !trivia ? (
         <div style={{ ...widgetCard, borderColor: '#FBBF24', maxWidth: 380 }}>
-          <div style={{ color: '#FDE68A', fontSize: 14, fontWeight: 700 }}>VIEWER SPOTLIGHT</div>
+          <div style={{ color: '#FDE68A', fontSize: 14, fontWeight: 700 }}>{spotlight.title?.toUpperCase() || 'VIEWER SPOTLIGHT'}</div>
           <strong style={{ fontSize: 23, overflowWrap: 'anywhere' }}>@{spotlight.username}</strong>
           <div style={{ fontSize: 17, lineHeight: 1.4, marginTop: 4 }}>{spotlight.detail}</div>
         </div>

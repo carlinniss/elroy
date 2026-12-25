@@ -7,6 +7,7 @@ import {
   settlePlayerChips,
 } from '@/lib/blackjack';
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
+import { recordCasinoRound } from '@/lib/recognition';
 
 export const BETTING_MS = 60_000;
 export const MAX_BETS_PER_PLAYER = 5;
@@ -403,9 +404,11 @@ async function settleBets(
     return { table: { ...idleTable(), lastDraw: draw }, messages };
   }
 
+  const results = [];
   for (const bet of table.bets) {
     const current = await getPlayerChips(bet.login);
     const result = evaluateBet(game, bet, draw);
+    results.push({ login: bet.login, profit: result.payout - bet.cost });
     if (result.won) {
       const next = current + result.payout;
       const settled = await settlePlayerChips(bet.login, bet.displayName, next);
@@ -421,6 +424,7 @@ async function settleBets(
     }
   }
 
+  await recordCasinoRound(game + ':' + table.roundId, results);
   messages.push(`${emoji} Round over — ${game === 'pick3' ? '!pick3' : '!pick4'} for the next draw.`);
   return { table: { ...idleTable(), lastDraw: draw }, messages };
 }

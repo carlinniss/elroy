@@ -45,7 +45,7 @@ describe('community features', () => {
       expect((await automaticSpotlight('alex', '3', scores!))?.detail).toContain('2 years');
       const regular = { chat: 50, regulars: 5 };
       expect(await automaticSpotlight('sam', '4', regular)).toBeNull();
-      vi.advanceTimersByTime(301_000);
+      vi.advanceTimersByTime(901_000);
       expect(await automaticSpotlight('alex', '3', scores!)).toBeNull();
       expect((await automaticSpotlight('sam', '4', regular))?.detail).toContain('5 days');
       vi.advanceTimersByTime(86_400_000);

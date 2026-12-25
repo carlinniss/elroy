@@ -1,4 +1,5 @@
 import { updateBounty } from '@/lib/elroy-bounty';
+import { recordActivity } from '@/lib/recognition';
 import type { TriviaCategory } from '@/lib/cannabis-trivia';
 import { isControlAuthorized } from '@/lib/control-auth';
 import { incrementTriviaWin } from '@/lib/trivia-scores';
@@ -24,6 +25,9 @@ export async function POST(request: Request) {
     const bounty = typeof body.round === 'string' && /^\d{10,16}$/.test(body.round)
       ? await updateBounty({ username: username.toLowerCase(), round: body.round }).catch(() => null)
       : null;
+    if (body.round && /^\d{10,16}$/.test(body.round)) {
+      await recordActivity(username, { type: 'win', music: category === 'music90s', closer: Boolean(bounty) }, body.round);
+    }
     return Response.json({ ok: true, username, category, points, score, bounty });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Score update failed';

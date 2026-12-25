@@ -1,4 +1,5 @@
 import { hasRedisStorage, redisCommand, redisPipeline } from '@/lib/redis-rest';
+import { recordCasinoRound } from '@/lib/recognition';
 
 export const STARTING_CHIPS = 1000;
 export const MAX_SEATS = 5;
@@ -996,12 +997,14 @@ async function settleRound(table: BjTable): Promise<{ table: BjTable; messages: 
   const dealerTotal = handValue(dealerHand);
   const dealerBj = isNaturalBlackjack(dealerHand);
   const messages: string[] = [`🃏 Dealer: ${formatHand(dealerHand)} (${dealerTotal})`];
+  const results = [];
 
   for (const seat of table.seats) {
     if (seat.bet <= 0) continue;
 
     let chips = await getPlayerChips(seat.login);
     const bet = seat.bet;
+    const before = chips + bet;
     const playerTotal = handValue(seat.hand);
     const playerBj = seat.status === 'blackjack' || isNaturalBlackjack(seat.hand);
     let outcome = '';
@@ -1029,6 +1032,7 @@ async function settleRound(table: BjTable): Promise<{ table: BjTable; messages: 
       outcome = `lost -${bet}`;
     }
 
+    results.push({ login: seat.login, profit: chips - before });
     await setPlayerChips(seat.login, chips, seat.displayName);
     const debt = await getLoanDebt(seat.login);
     if (debt > 0) {
@@ -1044,6 +1048,7 @@ async function settleRound(table: BjTable): Promise<{ table: BjTable; messages: 
     messages.push(`@${seat.displayName}: ${outcome} — ${chips} chips`);
   }
 
+  await recordCasinoRound('bj:' + table.roundId, results);
   messages.push('🃏 Round over — !bj to open the next table.');
   return { table: idleTable(), messages };
 }
