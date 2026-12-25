@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { attend, syncShow } from '@/lib/recognition';
 import { advanceSongRequests, emptySongRequestState, fairQueue, handleSongRequestAction as act, songRequestStatus, songWinner, type SongRequest, type SongRequestAction } from '@/lib/song-requests';
-import { fetchSpotifyNowPlaying, spotifyUserFetch } from '@/lib/spotify';
+import { fetchSpotifyNowPlaying, spotifyUserFetch, type SpotifyNowPlayingSnapshot } from '@/lib/spotify';
 import { fetchStreamViaHelix } from '@/lib/twitch';
 import { invalidateLine } from '@/lib/spotify-lineup';
 import { manageLineup, readyToSend, sameSong } from '@/lib/song-lineup';
@@ -13,7 +13,7 @@ const track = (id: string, name = id, artist = 'Artist') => ({
   id, uri: 'spotify:track:' + id, name, duration_ms: 180000, album: { release_date: '1996' }, artists: [{ name: artist }],
 });
 function playing(id: string, progressMs = 165000, artist = 'Host') {
-  return { connected: true, playing: true, deviceId: 'studio', track: {
+  return { connected: true, playing: true, deviceId: 'studio', repeatState: 'off' as SpotifyNowPlayingSnapshot['repeatState'], track: {
     name: id, id, artists: [artist], album: '', releaseYear: null, trackUrl: null, durationMs: 180000, progressMs, isPlaying: true,
   } };
 }
@@ -57,6 +57,94 @@ beforeEach(async () => {
   });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
+
+describe('playlist rotation and repeat', () => {
+  it('alternates by default across reloads, including the playlist turn in both wait estimates', async () => {
+    queue = [track('playlist', 'playlist', 'Host')];
+    await request();
+    await advanceSongRequests(current);
+    current = playing('one', 165000, 'Artist');
+    queue = [track('playlist', 'playlist', 'Host')];
+    await advanceSongRequests(current);
+    match = track('two');
+    expect((await request('two', 'nextdj')).messages[0]).toContain('~4 min');
+    const globals = globalThis as typeof globalThis & { __elroySongRequests: ReturnType<typeof emptySongRequestState> };
+    const saved = JSON.parse(JSON.stringify(globals.__elroySongRequests));
+    delete saved.rotation;
+    globals.__elroySongRequests = saved;
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+    expect((await info('mysongs', 'nextdj')).messages[0]).toContain('~4 min');
+    expect((await songRequestStatus(current)).playlistNext).toBe(true);
+    expect((await act({ action: 'status', username: 'host' })).messages[0]).toContain('rotation ON');
+    current = playing('playlist');
+    queue = [];
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toContain('two');
+  });
+  it('lets mods opt out and restore rotation, including a manually started request', async () => {
+    await request();
+    match = track('two');
+    await request('two', 'nextdj');
+    current = playing('one', 165000, 'Artist');
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(0);
+    expect((await act({ action: 'manage', isMod: false, username: 'viewer', command: 'rotation off' })).ok).toBe(false);
+    expect((await manage('rotation maybe')).ok).toBe(false);
+    expect((await manage('rotation off')).ok).toBe(true);
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+    expect((await manage('rotation on')).ok).toBe(true);
+  });
+  it.each(['track', 'context'] as const)('clears %s repeat once and waits for confirmation', async mode => {
+    await request();
+    current.repeatState = mode;
+    api.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await advanceSongRequests(current);
+    await advanceSongRequests(current);
+    expect(api.mock.calls.filter(([,opts]) => opts?.method === 'PUT')).toEqual([
+      ['/me/player/repeat?state=off&device_id=studio', { method: 'PUT' }],
+    ]);
+    expect(posts).toHaveLength(0);
+    expect((await songRequestStatus(current)).repeatPending).toBe(true);
+    current.repeatState = 'off';
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+  });
+  it('avoids changing repeat offline, during holds, when disabled or after a device change', async () => {
+    current.repeatState = 'context';
+    await act({ action: 'hold', username: 'host' });
+    await advanceSongRequests(current);
+    await act({ action: 'toggle', username: 'host', isMod: true, enabled: false });
+    await advanceSongRequests(current);
+    await act({ action: 'toggle', username: 'host', isMod: true, enabled: true });
+    vi.mocked(fetchSpotifyNowPlaying).mockResolvedValueOnce({ ...current, deviceId: 'phone' });
+    await advanceSongRequests(current);
+    await syncShow(false, 0, false);
+    await advanceSongRequests(current);
+    expect(api).not.toHaveBeenCalled();
+  });
+  it('holds when repeat status is missing or changes during queue verification', async () => {
+    await request();
+    current.repeatState = 'unknown';
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(0);
+    current.repeatState = 'off';
+    vi.mocked(fetchSpotifyNowPlaying).mockResolvedValueOnce({ ...current, repeatState: 'track' });
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(0);
+  });
+  it('backs off after a refused repeat change even when the line is empty', async () => {
+    current.repeatState = 'track';
+    api.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '120' } }));
+    await advanceSongRequests(current);
+    vi.advanceTimersByTime(70000);
+    await syncShow(true, show, false);
+    await advanceSongRequests(current);
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('Spotify handoff safety', () => {
   it('pauses intake, polling and skip offline, preserves waiting songs, resumes once', async () => {

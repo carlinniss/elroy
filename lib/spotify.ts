@@ -29,6 +29,9 @@ export type SpotifyConnectionIssue =
 
 export type SpotifyNowPlayingSnapshot = {
   deviceId?: string;
+  repeatState?: 'off' | 'track' | 'context' | 'unknown';
+  shuffle?: boolean;
+  smartShuffle?: boolean;
   connected: boolean;
   playing: boolean;
   track: SpotifyTrackSnapshot | null;
@@ -52,6 +55,9 @@ type SpotifyTrack = {
   external_urls?: { spotify?: string };
 };
 type SpotifyPlayback = {
+  repeat_state?: string;
+  shuffle_state?: boolean;
+  smart_shuffle?: boolean;
   device?: { id?: string; is_restricted?: boolean };
   is_playing?: boolean;
   progress_ms?: number;
@@ -344,6 +350,10 @@ async function fetchSpotifyNowPlayingFresh(): Promise<SpotifyNowPlayingSnapshot>
   return {
     connected: true,
     deviceId: playback.device?.is_restricted ? undefined : playback.device?.id,
+    repeatState: playback.repeat_state === 'off' || playback.repeat_state === 'track' || playback.repeat_state === 'context'
+      ? playback.repeat_state : 'unknown',
+    shuffle: playback.shuffle_state,
+    smartShuffle: playback.smart_shuffle,
     playing: track.isPlaying,
     track,
   };

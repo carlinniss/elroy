@@ -91,7 +91,7 @@ describe('community features', () => {
     });
     const state = { ...emptySongRequestState(), queue: [song('a1','a',1), song('a2','a',2), song('b1','b',3)] };
     expect(fairQueue(state).map(item => item.id)).toEqual(['a1','b1','a2']);
-    const snapshot = { playing: true, deviceId: 'phone', track: { id:'old', name:'Old', artists:['X'], durationMs: 10000, progressMs:9000, album:'', releaseYear:null, trackUrl:null, isPlaying:true } };
+    const snapshot = { playing: true, repeatState: 'off' as const, deviceId: 'phone', track: { id:'old', name:'Old', artists:['X'], durationMs: 10000, progressMs:9000, album:'', releaseYear:null, trackUrl:null, isPlaying:true } };
     expect(planSongRequestTick({ ...state, pinnedDevice: 'studio' }, snapshot).push).toBeNull();
     expect(planSongRequestTick({ ...state, held: true }, snapshot).push).toBeNull();
     expect(planSongRequestTick({ ...state, pinnedDevice: 'phone' }, snapshot).push?.id).toBe('a1');

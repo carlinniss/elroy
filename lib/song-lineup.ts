@@ -5,6 +5,8 @@ import type { SpotifyNowPlayingSnapshot, SpotifyTrackSnapshot } from '@/lib/spot
 type Song = Pick<SongRequest, 'name' | 'artists' | 'trackId'>;
 export type Play = Song & { at: number; show: number };
 export type Lineup = {
+  /** Missing in older saved queues. Only an explicit opt-out allows consecutive requests. */
+  rotation?: boolean;
   history?: Play[];
   saved?: SongRequest[];
   blocked?: { kind: 'artist' | 'song'; name: string }[];
@@ -65,15 +67,25 @@ export function shuffleWaiting(queue: SongRequest[]) {
 export function upcoming(state: SongRequestState) {
   return state.pushed ? [state.pushed, ...state.queue] : state.queue;
 }
+export function playlistTurn(state: SongRequestState, playback?: SpotifyNowPlayingSnapshot | null) {
+  if (state.rotation === false || !playback?.playing || !playback.track) return false;
+  const current = fromTrack(playback.track);
+  return Boolean((state.playing && sameSong(state.playing, current)) ||
+    (state.pushed && sameSong(state.pushed, current)));
+}
 export function waitLabel(state: SongRequestState, song: SongRequest, playback?: SpotifyNowPlayingSnapshot | null, line?: SpotifyLine | null) {
   const track = playback?.track;
   if (!playback?.playing || !track || track.progressMs == null || !playback.deviceId ||
       (state.pinnedDevice && playback.deviceId !== state.pinnedDevice)) return 'waiting for stream music';
   let ms = Math.max(0, track.durationMs - track.progressMs);
+  if (playback.repeatState !== 'off') return 'waiting for repeat off';
   if (!line) return 'Spotify sync pending';
+  let playlistIndex = 0;
+  let needsPlaylist = playlistTurn(state, playback);
   if (state.pushed) {
     const index = line.findIndex(item => sameSong(item, state.pushed!));
     if (index < 0) return 'confirming Spotify order';
+    playlistIndex = index + 1;
     for (const item of line.slice(0, index)) {
       if (!item.durationMs) return 'ETA pending';
       ms += item.durationMs;
@@ -83,12 +95,19 @@ export function waitLabel(state: SongRequestState, song: SongRequest, playback?:
   for (const item of upcoming(state)) {
     if (item !== state.pushed) {
       if (!state.enabled || state.held || (state.pushRetryAt ?? 0) > Date.now()) return 'paused';
+      if (needsPlaylist) {
+        const interlude = line[playlistIndex++];
+        if (!interlude?.durationMs || state.queue.some(req => sameSong(req, interlude))) return 'playlist turn · ETA pending';
+        ms += interlude.durationMs;
+        previous.unshift(interlude);
+      }
       if (recentlyPlayed(state, item) || artistResting(previous, item)) return 'waiting for a song change';
     }
     if (item === song) return ms < 60000 ? 'under 1 min' : '~' + Math.ceil(ms / 60000) + ' min';
     if (!item.durationMs) return 'ETA pending';
     ms += item.durationMs;
     previous.unshift(item);
+    needsPlaylist = state.rotation !== false;
   }
   return 'ETA pending';
 }
@@ -97,6 +116,11 @@ export function manageLineup(state: SongRequestState, command: string) {
   const [action, arg, ...rest] = command.trim().toLowerCase().split(/\s+/);
   const ok = (message: string) => ({ ok: true, messages: [message] });
   const fail = (message: string) => ({ ok: false, messages: [message] });
+  if (action === 'rotation') {
+    if (rest.length || (arg !== 'on' && arg !== 'off')) return fail('Use !sr rotation on or !sr rotation off.');
+    state.rotation = arg === 'on';
+    return ok(state.rotation ? 'Rotation ON · one playlist song between requests.' : 'Rotation OFF · requests can play back to back.');
+  }
   if (action === 'limit' || action === 'max') {
     const max = action === 'limit' ? 20 : 60;
     if (rest.length || (arg !== 'default' && (!/^\d+$/.test(arg) || +arg < 1 || +arg > max)))

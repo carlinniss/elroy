@@ -72,7 +72,7 @@ describe('crew features', () => {
       await syncShow(true, show, false);
     };
     await syncShow(true, show, false);
-    const snapshot = { connected: true, playing: true, deviceId: 'studio', track: {
+    const snapshot = { connected: true, playing: true, repeatState: 'off' as const, deviceId: 'studio', track: {
       name: 'First', id: 'first', artists: ['Artist'], album: '', releaseYear: null, trackUrl: null, durationMs: 210000, progressMs: 30000, isPlaying: true,
     } };
     vi.mocked(fetchSpotifyNowPlaying).mockResolvedValue(snapshot);
@@ -113,7 +113,7 @@ describe('crew features', () => {
     vi.useFakeTimers();
     vi.stubEnv('NEXT_PUBLIC_TWITCH_CHANNEL', 'host');
     const now = Date.now();
-    const snapshot = { connected: true, playing: true, deviceId: 'studio', track: {
+    const snapshot = { connected: true, playing: true, repeatState: 'off' as const, deviceId: 'studio', track: {
       name: 'Song', id: 'one', artists: ['Artist'], album: '', releaseYear: null, trackUrl: null, durationMs: 210000, progressMs: 30000, isPlaying: true,
     } };
     const playing = vi.mocked(fetchSpotifyNowPlaying);

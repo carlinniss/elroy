@@ -18,7 +18,7 @@ const req = (n: number, by = 'alice'): SongRequest => ({
 });
 
 const playing = (id: string, progressMs: number, durationMs = 200_000) => ({
-  playing: true,
+  playing: true, repeatState: 'off' as const,
   track: { id, name: id, artists: [], album: '', releaseYear: null, durationMs, isPlaying: true, progressMs, trackUrl: null },
 });
 

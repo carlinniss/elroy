@@ -51,12 +51,23 @@ export async function stillLive(show: number) {
   return await activeShowStart() === show;
 }
 
+// Do not combine a repeat change and a queue write. Wait for a later playback poll to confirm it.
+export async function clearStreamRepeat(show: number, device: string) {
+  if (!await stillLive(show)) return 15000;
+  const fresh = await fetchSpotifyNowPlaying(true);
+  if (!fresh.playing || !fresh.track || fresh.deviceId !== device ||
+      (fresh.repeatState !== 'track' && fresh.repeatState !== 'context') || await activeShowStart() !== show) return 5000;
+  const res = await spotifyUserFetch('/me/player/repeat?state=off&device_id=' + encodeURIComponent(device), { method: 'PUT' });
+  invalidateLine();
+  return res?.ok ? 15000 : Math.max(60000, (Number(res?.headers.get('Retry-After')) || 0) * 1000);
+}
+
 export async function verifiedLine(show: number, snapshot: SpotifyNowPlayingSnapshot) {
-  if (!snapshot.deviceId || !snapshot.track?.id || !await stillLive(show)) return null;
+  if (snapshot.repeatState !== 'off' || !snapshot.deviceId || !snapshot.track?.id || !await stillLive(show)) return null;
   const line = await spotifyLine(snapshot, true);
   if (!line) return null;
   const fresh = await fetchSpotifyNowPlaying(true);
-  if (!fresh.playing || fresh.deviceId !== snapshot.deviceId || fresh.track?.id !== snapshot.track.id ||
+  if (!fresh.playing || fresh.repeatState !== 'off' || fresh.deviceId !== snapshot.deviceId || fresh.track?.id !== snapshot.track.id ||
     fresh.track.progressMs == null || snapshot.track.progressMs == null ||
     Math.abs(fresh.track.progressMs - snapshot.track.progressMs) > 8000 || await activeShowStart() !== show) return null;
   return line;

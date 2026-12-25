@@ -54,7 +54,7 @@ const requestLabels = {
   waiting: 'Request playback on hold',
   off: 'Song requests off',
 };
-type SongExtras = { grace?: boolean; theme?: string; dedication?: string; preview?: string[]; spotifyNext?: string };
+type SongExtras = { playlistNext?: boolean; repeatPending?: boolean; grace?: boolean; theme?: string; dedication?: string; preview?: string[]; spotifyNext?: string };
 type TrackCard = SongExtras & { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels; votes?: VoteCount; protectedTrack?: boolean };
 type RankCard = { title: string; rows: ViewerRanks['chat']; goal?: string };
 const rankingBots = new Set(['wizebot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot']);
@@ -1987,6 +1987,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           availability: data.availability ?? 'waiting',
           votes: ballot ? data.votes : undefined,
           protectedTrack: data.protectedTrack,
+          playlistNext: data.playlistNext, repeatPending: data.repeatPending,
           preview: data.preview, spotifyNext: data.spotifyNext, theme: data.theme,
           grace: data.grace, dedication: data.dedication,
         };
@@ -2983,7 +2984,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
             songInfoTimes.current.set('next', Date.now());
             return void postSongRequestAction({ action: 'info', command: 'next', username });
           }
-          if (['max', 'limit', 'theme', 'block', 'blocked', 'unblock', 'shuffle', 'savequeue', 'loadqueue'].includes(arg0)) {
+          if (['rotation', 'max', 'limit', 'theme', 'block', 'blocked', 'unblock', 'shuffle', 'savequeue', 'loadqueue'].includes(arg0)) {
             if (isMod) void postSongRequestAction({ action: 'manage', username, isMod, command: arg });
             return;
           }
@@ -3322,7 +3323,7 @@ function OverlayWidgets({
               <div style={{ fontSize: 14, color: '#C4B5FD', marginTop: 2 }}>requested by @{track.requestedBy.replace(/^@/, '')}{track.dedication && ' · for @' + track.dedication}</div>
             ) : null}
             <div style={{ fontSize: 14, color: track.availability === 'open' ? '#86EFAC' : '#CBD5E1', marginTop: 3 }}>
-              {requestLabels[track.availability]}{track.theme && track.availability === 'open' ? ' · ' + track.theme.toUpperCase() : ''}
+              {track.repeatPending && track.availability !== 'off' ? 'Requests waiting for Spotify repeat to turn off' : requestLabels[track.availability]}{track.playlistNext && track.availability !== 'off' && !track.repeatPending ? ' · Playlist next' : ''}{track.theme && track.availability === 'open' ? ' · ' + track.theme.toUpperCase() : ''}
             </div>
             {track.grace && !track.protectedTrack && track.availability !== 'off' ? <div style={{ color: '#FDE68A', fontSize: 14 }}>Voting opens at 0:30 · !save to bookmark</div> : null}
             {track.spotifyNext && <div style={{ fontSize: 14 }}>Spotify next · {track.spotifyNext}</div>}

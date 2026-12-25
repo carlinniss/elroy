@@ -13,9 +13,9 @@ import { getFollowInfo } from '@/lib/twitch-mod';
 import { SONG_REQUEST_INVITE } from '@/lib/bot-commands';
 import { activeShowStart, goldenEligible, recordActivity } from '@/lib/recognition';
 import { isOffensiveUsername } from '@/lib/offensive-username';
-import { artistResting, fromTrack, isBlocked, manageLineup, notePlay, preceding, readyToSend, recentlyPlayed, sameSong, upcoming, waitLabel, type Lineup } from '@/lib/song-lineup';
+import { artistResting, fromTrack, isBlocked, manageLineup, notePlay, playlistTurn, preceding, readyToSend, recentlyPlayed, sameSong, upcoming, waitLabel, type Lineup } from '@/lib/song-lineup';
 import { bookmarks, djStats, rateSong, winnerCard, type SongScores } from '@/lib/song-community';
-import { invalidateLine, spotifyLine, stillLive, verifiedLine, type SpotifyLine } from '@/lib/spotify-lineup';
+import { clearStreamRepeat, invalidateLine, spotifyLine, stillLive, verifiedLine } from '@/lib/spotify-lineup';
 
 const STATE_KEY = 'elroy:sr:state';
 export const MAX_QUEUE = 20;
@@ -61,6 +61,7 @@ export type SongRequest = {
 export type SongRequestState = Lineup & SongScores & {
   missingSince?: number;
   syncHold?: boolean;
+  repeatRetry?: { device: string; at: number };
   vote?: SongVote;
   enabled: boolean;
   held?: boolean;
@@ -120,7 +121,7 @@ export type SongRequestResult = { ok: boolean; messages: string[]; votes?: VoteC
 const globalStore = globalThis as typeof globalThis & { __elroySongRequests?: SongRequestState; __elroyQueueWork?: Promise<void> };
 
 export function emptySongRequestState(): SongRequestState {
-  return { enabled: true, queue: [], pushed: null, playing: null, lastRequestAt: {} };
+  return { enabled: true, rotation: true, queue: [], pushed: null, playing: null, lastRequestAt: {} };
 }
 
 async function loadState(): Promise<SongRequestState> {
@@ -244,7 +245,7 @@ export function isSameTrack(req: Pick<SongRequest, 'trackId' | 'name' | 'artists
 
 export function planSongRequestTick(
   state: SongRequestState,
-  snapshot: Pick<SpotifyNowPlayingSnapshot, 'playing' | 'track' | 'deviceId'>,
+  snapshot: Pick<SpotifyNowPlayingSnapshot, 'playing' | 'track' | 'deviceId' | 'repeatState'>,
   now = Date.now(),
 ): { state: SongRequestState; push: SongRequest | null; messages: string[]; verifyPushed: boolean } {
   const next: SongRequestState = { ...state, queue: [...state.queue] };
@@ -271,7 +272,8 @@ export function planSongRequestTick(
   );
 
   let push: SongRequest | null = null;
-  if ((next.pushRetryAt ?? 0) > now) return { state: next, push: null, messages, verifyPushed };
+  // Only the song actually playing consumes a turn. A failed or removed handoff never does.
+  if (snapshot.repeatState !== 'off' || (next.rotation !== false && next.playing) || (next.pushRetryAt ?? 0) > now) return { state: next, push: null, messages, verifyPushed };
   if (next.enabled && !next.held && !next.pushed && next.queue.length && snapshot.playing && current && current.durationMs > 0) {
     const remaining = current.durationMs - (current.progressMs ?? 0);
     if (remaining <= PUSH_WHEN_REMAINING_MS && readyToSend(next, next.queue[0])) {
@@ -465,7 +467,8 @@ async function songInfo(state: SongRequestState, req: Extract<SongRequestAction,
   const line = playback?.playing ? await spotifyLine(playback, command === 'next') : null;
   if (command === 'next') {
     const spotify = line ? line.slice(0,3).map(item => item.name.slice(0,45)).join(' / ') || 'empty' : show ? 'unconfirmed' : 'offline';
-    return reply('Spotify next · ' + spotify + ' | Elroy waiting · ' + (state.queue.slice(0,3).map(item => item.name.slice(0,45) + ' @' + item.requestedBy).join(' / ') || 'empty'));
+    const rotation = playlistTurn(state, playback) && state.enabled && !state.held ? 'Playlist turn next · ' : '';
+    return reply(rotation + 'Spotify next · ' + spotify + ' | Elroy waiting · ' + (state.queue.slice(0,3).map(item => item.name.slice(0,45) + ' @' + item.requestedBy).join(' / ') || 'empty'));
   }
   const items = upcoming(state).filter(item => item.requestedBy === login);
   const page = Number.isInteger(req.page) && req.page! > 0 ? req.page! : 1;
@@ -495,9 +498,16 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
     if (state.timedBreak) parts.push('break: ' + formatDuration(state.timedBreak.until - Date.now()) + ' left');
     const ready = snapshot?.playing && snapshot.deviceId && (!state.pinnedDevice || snapshot.deviceId === state.pinnedDevice);
     const paused = !state.enabled || state.held;
+    parts.push(state.rotation === false ? 'rotation OFF' : 'rotation ON');
+    if (ready && snapshot) {
+      parts.push('repeat ' + (snapshot.repeatState ?? 'unknown'));
+      if (snapshot.shuffle != null) parts.push(snapshot.smartShuffle ? 'smart shuffle ON' : 'shuffle ' + (snapshot.shuffle ? 'ON' : 'OFF'));
+    }
     if (!show) parts.push('offline pause');
     else if (paused) parts.push('handoffs paused');
     else if (!ready) parts.push(state.pinnedDevice ? 'waiting for pinned device' : 'waiting for Spotify');
+    else if (snapshot?.repeatState !== 'off') parts.push('waiting for repeat off');
+    else if (playlistTurn(state, snapshot)) parts.push('playlist turn next');
     else if ((state.pushRetryAt ?? 0) > Date.now()) parts.push('handoffs retrying');
     else parts.push('handoffs ON');
     if (snapshot && protectedNow(state, snapshot)) parts.push('track protected');
@@ -769,7 +779,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
 export function requestAvailability(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
   if (!state.enabled) return 'off';
   if (state.queue.length >= MAX_QUEUE) return 'full';
-  if (state.held || (state.pushRetryAt ?? 0) > Date.now() || !snapshot.connected || !snapshot.playing
+  if (snapshot.repeatState !== 'off' || state.held || (state.pushRetryAt ?? 0) > Date.now() || !snapshot.connected || !snapshot.playing
     || !snapshot.track || !snapshot.deviceId || (state.pinnedDevice && state.pinnedDevice !== snapshot.deviceId)) return 'waiting';
   return 'open';
 }
@@ -848,6 +858,8 @@ export async function songRequestStatus(snapshot: SpotifyNowPlayingSnapshot) {
   const line = active && state.enabled && (preview || state.queue.length || state.pushed) ? await spotifyLine(snapshot) : null;
   const availability = state.enabled && (!show || state.syncHold) ? 'waiting' : requestAvailability(state, snapshot);
   return { requestsOn: Boolean(show && state.enabled), availability, votes, startedAt, protectedTrack: protectedNow(state, snapshot),
+    playlistNext: Boolean(active && state.enabled && !state.held && state.queue.length && playlistTurn(state, snapshot)),
+    repeatPending: Boolean(active && state.enabled && !state.held && snapshot.repeatState !== 'off'),
     theme: state.theme, dedication: active ? state.playing?.dedication : undefined,
     preview: preview ? upcoming(state).slice(0, 3).map(song => song.name.slice(0, 27)) : undefined,
     spotifyNext: preview ? line?.[0]?.name.slice(0, 48) : undefined,
@@ -888,8 +900,18 @@ async function tickSongRequests(
   if (state.protectedTrack && now.deviceId === state.protectedTrack.deviceId && now.track.id !== state.protectedTrack.id) {
     delete state.protectedTrack;
   }
+  let repeatChanged = false;
+  if (now.repeatState === 'off' && state.repeatRetry) {
+    delete state.repeatRetry;
+    repeatChanged = true;
+  } else if (state.enabled && !state.held && (now.repeatState === 'track' || now.repeatState === 'context') &&
+      (state.repeatRetry?.device !== now.deviceId || Date.now() >= state.repeatRetry.at)) {
+    const delay = await clearStreamRepeat(show, now.deviceId).catch(() => 60000);
+    state.repeatRetry = { device: now.deviceId, at: Date.now() + delay };
+    repeatChanged = true;
+  }
   if (!state.queue.length && !state.pushed && !state.playing && !state.outbox) {
-    if (changedShow || changedSong) await saveState(state);
+    if (changedShow || changedSong || repeatChanged) await saveState(state);
     return idle;
   }
   // A viewer's waiting song may have been started manually. Credit it once and remove it from the line.
@@ -923,7 +945,7 @@ async function tickSongRequests(
     if (line?.some(item => sameSong(locked, item))) {
       delete next.missingSince;
       locked.fromTrackId = now.track.id;
-      if (line[0] && sameSong(locked, line[0]) && !locked.introduced && state.enabled && !state.held &&
+      if (now.repeatState === 'off' && line[0] && sameSong(locked, line[0]) && !locked.introduced && state.enabled && !state.held &&
           now.track.durationMs - (now.track.progressMs ?? 0) <= PUSH_WHEN_REMAINING_MS) {
         locked.introduced = true;
         intro = locked;
