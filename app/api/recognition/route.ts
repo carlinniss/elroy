@@ -1,6 +1,8 @@
 import { isControlAuthorized } from '@/lib/control-auth';
 import { crewGoal, hallOfFame, recordActivity, recordBook, syncShow, weeklyProgress } from '@/lib/recognition';
 import { rivalry } from '@/lib/rivalries';
+import { activeShowStart } from '@/lib/recognition';
+import { songWinner } from '@/lib/song-requests';
 
 export async function POST(request: Request) {
   if (!isControlAuthorized(request)) return new Response(null, { status: 401 });
@@ -9,7 +11,9 @@ export async function POST(request: Request) {
   if (body?.action === 'hall') return Response.json({ detail: await hallOfFame(Number(body.arg)) });
   if (body?.action === 'stream' && typeof body.live === 'boolean') {
     const start = Date.parse(body.startedAt);
-    return Response.json(await syncShow(body.live, Number.isFinite(start) && start <= Date.now() ? start : 0, body.announce === true));
+    const closing = !body.live && body.announce === true ? await activeShowStart() : null;
+    const result = await syncShow(body.live, Number.isFinite(start) && start <= Date.now() ? start : 0, body.announce === true);
+    return Response.json({ ...result, song: closing ? await songWinner(closing).catch(() => undefined) : undefined });
   }
   const login = typeof body?.username === 'string' ? body.username.toLowerCase() : '';
   if (!/^[a-z0-9_]{1,25}$/.test(login)) return new Response(null, { status: 400 });

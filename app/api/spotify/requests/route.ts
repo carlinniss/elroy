@@ -2,6 +2,7 @@ import { isControlAuthorized } from '@/lib/control-auth';
 import { advanceSongRequests, handleSongRequestAction, type SongRequestAction } from '@/lib/song-requests';
 import { fetchSpotifyNowPlaying } from '@/lib/spotify';
 import { recordSongPlay } from '@/lib/song-history';
+import { activeShowStart } from '@/lib/recognition';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +12,7 @@ export async function GET(request: Request) {
     return Response.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
   }
   try {
+    if (!await activeShowStart()) return Response.json({ ok: true, paused: true });
     const snapshot = await fetchSpotifyNowPlaying();
     if (!snapshot.connected) return Response.json({ ok: true });
     const result = await advanceSongRequests(snapshot, { deliver: false });

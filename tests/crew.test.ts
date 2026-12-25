@@ -65,6 +65,13 @@ describe('crew features', () => {
     const host = { username: 'host', isMod: true };
     const pause = (minutes: number) => handleSongRequestAction({ action: 'break', ...host, minutes });
     const toggle = (enabled: boolean) => handleSongRequestAction({ action: 'toggle', ...host, enabled });
+    const show = Date.now();
+    const elapse = async (ms: number) => {
+      vi.advanceTimersByTime(ms);
+      // Simulate the live heartbeat that OBS sends throughout the break.
+      await syncShow(true, show, false);
+    };
+    await syncShow(true, show, false);
     const snapshot = { connected: true, playing: true, deviceId: 'studio', track: {
       name: 'First', id: 'first', artists: ['Artist'], album: '', releaseYear: null, trackUrl: null, durationMs: 210000, progressMs: 30000, isPlaying: true,
     } };
@@ -73,24 +80,24 @@ describe('crew features', () => {
     expect((await pause(0)).ok).toBe(false);
     await handleSongRequestAction({ action: 'hold', username: 'host' });
     await pause(15);
-    vi.advanceTimersByTime(60_000);
+    await elapse(60_000);
     const status = await handleSongRequestAction({ action: 'status', username: 'chatter' });
     expect(status.messages[0]).toContain('14m00s');
     await pause(2);
     expect((await songRequestStatus(snapshot)).availability).toBe('off');
-    vi.advanceTimersByTime(120_000);
+    await elapse(120_000);
     expect((await songRequestStatus(snapshot)).availability).toBe('waiting');
     await toggle(true);
     await pause(1);
-    vi.advanceTimersByTime(60_000);
+    await elapse(60_000);
     expect((await songRequestStatus(snapshot)).availability).toBe('open');
     await pause(1);
     await toggle(false);
-    vi.advanceTimersByTime(60_000);
+    await elapse(60_000);
     expect((await songRequestStatus(snapshot)).availability).toBe('off');
     await pause(1);
     await toggle(true);
-    vi.advanceTimersByTime(60_000);
+    await elapse(60_000);
     expect((await songRequestStatus(snapshot)).availability).toBe('open');
     expect((await handleSongRequestAction({ action: 'protect', username: 'viewer' })).ok).toBe(false);
     await handleSongRequestAction({ action: 'protect', username: 'host' });
@@ -111,7 +118,7 @@ describe('crew features', () => {
     } };
     const playing = vi.mocked(fetchSpotifyNowPlaying);
     playing.mockResolvedValue(snapshot);
-    const next = vi.mocked(spotifyUserFetch);
+    const next = vi.mocked(spotifyUserFetch).mockClear();
     next.mockResolvedValue(new Response(null, { status: 204 }));
     const vote = (username: string, choice: 'sucks' | 'keep' = 'sucks') => handleSongRequestAction({
       action: 'vote', username, choice, trackId: 'one', deviceId: 'studio', startedAt: now - 30000,

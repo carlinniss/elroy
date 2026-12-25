@@ -54,7 +54,8 @@ const requestLabels = {
   waiting: 'Request playback on hold',
   off: 'Song requests off',
 };
-type TrackCard = { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels; votes?: VoteCount; protectedTrack?: boolean };
+type SongExtras = { grace?: boolean; theme?: string; dedication?: string; preview?: string[]; spotifyNext?: string };
+type TrackCard = SongExtras & { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels; votes?: VoteCount; protectedTrack?: boolean };
 type RankCard = { title: string; rows: ViewerRanks['chat']; goal?: string };
 const rankingBots = new Set(['wizebot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot']);
 
@@ -125,6 +126,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const ballotRef = useRef<{ trackId: string; deviceId: string; startedAt: number } | null>(null);
   const voteChoices = useRef(new Map<string, string>());
   const lastSongStatus = useRef(0);
+  const songInfoTimes = useRef(new Map<string, number>());
   const pacing = useRef<ChatPacing>({ lastOptional: 0, lastViewer: 0, messages: 0 });
   const gameActiveRef = useRef({ blackjack: true, roulette: true, pick3: true, pick4: true });
   const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
@@ -621,7 +623,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       method: 'POST', headers: controlHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body),
     });
     if (res.status !== 200) return null;
-    return res.json() as Promise<{ winner?: Spotlight; awards?: Spotlight[]; detail?: string; unlocked?: boolean }>;
+    return res.json() as Promise<{ song?: Spotlight; winner?: Spotlight; awards?: Spotlight[]; detail?: string; unlocked?: boolean }>;
   }, [controlHeaders]);
 
   const readRanks = useCallback(async (): Promise<ViewerRanks> => {
@@ -1616,10 +1618,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     persistStreamSession();
   }, [buildStreamGreetingPrompt, persistStreamSession, queueBongLogic]);
 
-  const onStreamEnded = useCallback((winner?: Spotlight) => {
+  const onStreamEnded = useCallback((winner?: Spotlight, song?: Spotlight) => {
     const summaryPrompt = buildStreamSummaryPrompt();
     if (winner) setSpotlight(winner);
-    setMonthlyAwards([]);
+    setMonthlyAwards(song ? [song] : []);
+    setWidgetTrack(null);
+    ballotRef.current = null;
     setWidgetTrivia(null);
     activeTriviaRef.current = null;
     responseQueueRef.current = responseQueueRef.current
@@ -1662,7 +1666,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     if (!wasLive && isLive) {
       onStreamStarted(viewerCount);
     } else if (wasLive && !isLive) {
-      onStreamEnded(awards?.winner);
+      onStreamEnded(awards?.winner, awards?.song);
     } else if (!isLive && streamStartedAtRef.current) {
       clearStreamSession();
     } else if (isLive) {
@@ -1929,9 +1933,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, [sayChat]);
 
   const pollSpotifyNowPlaying = useCallback(async () => {
-    // Runs offline too so song requests hand off and get intros before a stream.
-    // Unprompted track-change comments stay live-only (commentOnSpotifyTrack checks that).
-    if (isFullyMuted()) return;
+    if (isFullyMuted() || !streamLiveRef.current) return;
 
     try {
       const res = await fetch(`/api/spotify/now-playing?t=${Date.now()}`, {
@@ -1939,7 +1941,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         headers: controlHeaders(),
       });
       if (!res.ok) return;
-      const data = await res.json() as {
+      const data = await res.json() as SongExtras & {
         connected?: boolean;
         playing?: boolean;
         track?: SpotifyTrackSnapshot | null;
@@ -1954,6 +1956,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         requestIntro?: { name: string; artists: string; releaseYear?: string; requestedByDisplay: string } | null;
       };
       const now = Date.now();
+      if (!streamLiveRef.current) return;
       const ballot = streamLiveRef.current && data.votes && data.deviceId && data.startedAt && data.track
         ? { trackId: data.track.id, deviceId: data.deviceId, startedAt: data.startedAt } : null;
       const previous = ballotRef.current;
@@ -1984,12 +1987,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           availability: data.availability ?? 'waiting',
           votes: ballot ? data.votes : undefined,
           protectedTrack: data.protectedTrack,
+          preview: data.preview, spotifyNext: data.spotifyNext, theme: data.theme,
+          grace: data.grace, dedication: data.dedication,
         };
-        setWidgetTrack((prev) => (
-          prev && prev.name === card.name && prev.artists === card.artists && prev.requestedBy === card.requestedBy && prev.availability === card.availability && prev.votes?.keep === card.votes?.keep && prev.votes?.skip === card.votes?.skip && prev.protectedTrack === card.protectedTrack
-            ? prev
-            : card
-        ));
+        setWidgetTrack(card);
       } else if (data.connected) {
         // Spotify really says nothing's playing. Three in a row (~30s) = music stopped/paused:
         // hide the card.
@@ -2025,7 +2026,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, [buildSongRequestIntroPrompt, commentOnSpotifyTrack, controlHeaders, maybeRemindSpotifyReconnect, queueBongLogic, sayChat, optionalPost]);
 
   const requestSpotifyComment = useCallback(async (username: string) => {
-    if (isFullyMuted()) return;
+    if (!streamLiveRef.current || isFullyMuted()) return;
 
     try {
       const res = await fetch(`/api/spotify/now-playing?t=${Date.now()}`, {
@@ -2966,8 +2967,26 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         case 'commands': return void announceCommandsLink(username);
         case 'trivia': return void handleTriviaRequest(username, m);
         case 'np': return void requestSpotifyComment(username);
+        case 'mysongs': case 'save': case 'favorites': case 'recent': case 'lastsong': case 'dj': case 'djs': case 'songofthestream': {
+          const personal = ['save', 'favorites', 'mysongs', 'dj'].includes(command.id);
+          const key = personal ? normalizedUser + ':' + command.id : command.id;
+          const now = Date.now();
+          for (const [k, at] of songInfoTimes.current) if (now - at > 20000) songInfoTimes.current.delete(k);
+          if (!isMod && now - (songInfoTimes.current.get(key) ?? 0) < (personal ? 5000 : 20000)) return;
+          songInfoTimes.current.set(key, now);
+          return void postSongRequestAction({ action: 'info', username: normalizedUser, command: command.id, page: Number(arg) || 1 });
+        }
         case 'sr': {
           const arg0 = command.args[0]?.toLowerCase();
+          if (arg0 === 'next' && command.args.length === 1) {
+            if (!isMod && Date.now() - (songInfoTimes.current.get('next') ?? 0) < 15000) return;
+            songInfoTimes.current.set('next', Date.now());
+            return void postSongRequestAction({ action: 'info', command: 'next', username });
+          }
+          if (['max', 'limit', 'theme', 'block', 'blocked', 'unblock', 'shuffle', 'savequeue', 'loadqueue'].includes(arg0)) {
+            if (isMod) void postSongRequestAction({ action: 'manage', username, isMod, command: arg });
+            return;
+          }
           if (command.args.length === 1 && arg0 === 'status') {
             if (!isMod && Date.now() - lastSongStatus.current < 20_000) return;
             lastSongStatus.current = Date.now();
@@ -3300,11 +3319,14 @@ function OverlayWidgets({
             <div style={{ fontSize: 18, fontWeight: 700 }}>{track.name}</div>
             <div style={{ fontSize: 15, color: 'rgba(255,255,255,0.7)' }}>{track.artists}</div>
             {track.requestedBy ? (
-              <div style={{ fontSize: 14, color: '#C4B5FD', marginTop: 2 }}>requested by @{track.requestedBy.replace(/^@/, '')}</div>
+              <div style={{ fontSize: 14, color: '#C4B5FD', marginTop: 2 }}>requested by @{track.requestedBy.replace(/^@/, '')}{track.dedication && ' · for @' + track.dedication}</div>
             ) : null}
             <div style={{ fontSize: 14, color: track.availability === 'open' ? '#86EFAC' : '#CBD5E1', marginTop: 3 }}>
-              {requestLabels[track.availability]}
+              {requestLabels[track.availability]}{track.theme && track.availability === 'open' ? ' · ' + track.theme.toUpperCase() : ''}
             </div>
+            {track.grace && !track.protectedTrack && track.availability !== 'off' ? <div style={{ color: '#FDE68A', fontSize: 14 }}>Voting opens at 0:30 · !save to bookmark</div> : null}
+            {track.spotifyNext && <div style={{ fontSize: 14 }}>Spotify next · {track.spotifyNext}</div>}
+            {track.preview?.length ? <div style={{ fontSize: 14, color: '#C4B5FD', overflowWrap: 'anywhere' }}>Requests · {track.preview.join(' / ')}</div> : null}
             {track.votes ? (
               <div style={{ fontSize: 14, color: '#FDE68A', marginTop: 4 }}>
                 !sucks {track.votes.skip} · !keep {track.votes.keep} · Skip needs 3+ votes &amp; ⅔ support

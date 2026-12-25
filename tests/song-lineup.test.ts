@@ -1,0 +1,219 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { attend, syncShow } from '@/lib/recognition';
+import { advanceSongRequests, emptySongRequestState, fairQueue, handleSongRequestAction as act, songRequestStatus, songWinner, type SongRequest, type SongRequestAction } from '@/lib/song-requests';
+import { fetchSpotifyNowPlaying, spotifyUserFetch } from '@/lib/spotify';
+import { fetchStreamViaHelix } from '@/lib/twitch';
+import { invalidateLine } from '@/lib/spotify-lineup';
+import { manageLineup, readyToSend, sameSong } from '@/lib/song-lineup';
+
+vi.mock('@/lib/spotify', () => ({ fetchSpotifyNowPlaying: vi.fn(), spotifyUserFetch: vi.fn() }));
+vi.mock('@/lib/twitch', () => ({ fetchStreamViaHelix: vi.fn(), getBroadcasterLogin: () => 'host' }));
+
+const track = (id: string, name = id, artist = 'Artist') => ({
+  id, uri: 'spotify:track:' + id, name, duration_ms: 180000, album: { release_date: '1996' }, artists: [{ name: artist }],
+});
+function playing(id: string, progressMs = 165000, artist = 'Host') {
+  return { connected: true, playing: true, deviceId: 'studio', track: {
+    name: id, id, artists: [artist], album: '', releaseYear: null, trackUrl: null, durationMs: 180000, progressMs, isPlaying: true,
+  } };
+}
+let current = playing('start');
+let queue: ReturnType<typeof track>[] = [];
+let match = track('one');
+let posts: string[] = [];
+let show = 0;
+let clock = Date.UTC(2026, 10, 12);
+const api = vi.mocked(spotifyUserFetch);
+const request = (query = 'one', username = 'dj') => act({ action: 'request', username, role: 'vip', query });
+const info = (command: Extract<SongRequestAction, { action: 'info' }>['command'], username = 'dj') => act({ action: 'info', username, command });
+const manage = (command: string) => act({ action: 'manage', isMod: true, command, username: 'host' });
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  clock += 7200000;
+  vi.setSystemTime(clock);
+  vi.stubEnv('NEXT_PUBLIC_TWITCH_CHANNEL', 'host');
+  vi.stubEnv('TWITCH_CLIENT_ID', 'local');
+  vi.stubEnv('TWITCH_CLIENT_SECRET', 'local');
+  vi.mocked(fetchStreamViaHelix).mockResolvedValue({ status: 'live', source: 'twitch', viewer_count: 3 });
+  show = clock - 20 * 60000;
+  await syncShow(true, show, false);
+  Object.assign(globalThis, { __elroySongRequests: emptySongRequestState() });
+  invalidateLine();
+  queue = [];
+  posts = [];
+  current = playing('start');
+  match = track('one');
+  vi.mocked(fetchSpotifyNowPlaying).mockImplementation(async () => current);
+  api.mockImplementation(async (path, options) => {
+    if (options?.method === 'POST') {
+      posts.push(path);
+      queue.push(match);
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/me/player/queue') return Response.json({ currently_playing: track(current.track.id, current.track.name, current.track.artists[0]), queue });
+    if (path.startsWith('/search')) return Response.json({ tracks: { items: [match] } });
+    throw new Error('Unexpected call');
+  });
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
+
+describe('Spotify handoff safety', () => {
+  it('pauses intake, polling and skip offline, preserves waiting songs, resumes once', async () => {
+    await request();
+    await syncShow(false, 0, false);
+    await advanceSongRequests();
+    expect((await request('two', 'other')).ok).toBe(false);
+    expect((await act({ action: 'skip', isMod: true, username: 'host' })).ok).toBe(false);
+    expect((await songRequestStatus(current)).availability).toBe('waiting');
+    expect(posts).toHaveLength(0);
+    await syncShow(true, clock, false);
+    await Promise.all([advanceSongRequests(), advanceSongRequests()]);
+    expect(posts).toEqual(['/me/player/queue?uri=spotify%3Atrack%3Aone&device_id=studio']);
+    vi.advanceTimersByTime(61000);
+    expect((await songRequestStatus(current)).votes).toBeUndefined();
+  });
+  it('checks Twitch again before sending and never follows a device switch', async () => {
+    await request();
+    vi.mocked(fetchStreamViaHelix).mockResolvedValueOnce({ status: 'offline', source: 'twitch', viewer_count: 0 });
+    await advanceSongRequests(current);
+    vi.advanceTimersByTime(6000);
+    vi.mocked(fetchSpotifyNowPlaying).mockResolvedValueOnce({ ...current, deviceId: 'phone' });
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(0);
+    expect((await info('mysongs')).messages[0]).toContain('one');
+  });
+  it('tracks an alternate release already queued behind a manual pick, with the real wait', async () => {
+    await request();
+    queue = [track('manual'), track('other', 'one - Remastered')];
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(0);
+    expect((await info('mysongs')).messages[0]).toContain('~4 min');
+    expect((await info('next')).messages[0]).toContain('manual / one');
+    queue = [];
+    vi.advanceTimersByTime(16000);
+    expect((await advanceSongRequests(current)).messages).toHaveLength(0);
+    vi.advanceTimersByTime(13000);
+    expect((await advanceSongRequests(current)).messages[0]).toContain('!sr replay');
+    expect((await advanceSongRequests(current)).messages).toHaveLength(0);
+    expect(posts).toHaveLength(0);
+  });
+  it('holds when the queue is stale, malformed or rate limited', async () => {
+    await request();
+    api.mockResolvedValueOnce(Response.json({ currently_playing: track('different'), queue: [] }));
+    await advanceSongRequests(current);
+    vi.advanceTimersByTime(6000);
+    api.mockResolvedValueOnce(Response.json({}));
+    await advanceSongRequests(current);
+    vi.advanceTimersByTime(6000);
+    api.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '30' } }));
+    await advanceSongRequests(current);
+    vi.advanceTimersByTime(10000);
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(0);
+    vi.advanceTimersByTime(21000);
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+  });
+  it('reconciles an ambiguous POST without resending', async () => {
+    await request();
+    api.mockResolvedValueOnce(Response.json({ currently_playing: track('start'), queue: [] }))
+      .mockRejectedValueOnce(new Error('timeout'));
+    await advanceSongRequests(current);
+    queue.push(match);
+    await advanceSongRequests(current);
+    expect(api.mock.calls.filter(([,opts]) => opts?.method === 'POST')).toHaveLength(1);
+    expect((await info('mysongs')).messages[0]).toContain('🔒');
+  });
+  it('rejects a song already in Spotify and recognizes manual playback of a waiting request', async () => {
+    queue = [match];
+    expect((await request()).messages[0]).toContain('already coming');
+    queue = [];
+    await request();
+    current = playing('one', 1000, 'Artist');
+    expect((await advanceSongRequests(current)).requestedBy).toBe('dj');
+    expect((await info('mysongs')).messages[0]).toContain('No pending');
+    match = track('new', 'one (Deluxe)');
+    expect((await request('new', 'jules')).messages[0]).toContain('60 minutes');
+  });
+});
+
+describe('request controls and recognition', () => {
+  it('refunds cooldown, keeps dedications, saves and restores without overwriting', async () => {
+    expect((await request()).messages[0]).toContain('under 1 min');
+    await act({ action: 'wrongsong', username: 'dj' });
+    expect((await request('dedicate @friend one')).ok).toBe(true);
+    expect((await manage('savequeue')).ok).toBe(true);
+    expect((await manage('savequeue')).ok).toBe(false);
+    expect((await manage('loadqueue')).ok).toBe(true);
+    await advanceSongRequests(current);
+    current = playing('one', 5000, 'Artist');
+    expect((await advanceSongRequests(current)).messages[0]).toContain('for @friend');
+    expect((await songRequestStatus(current)).dedication).toBe('friend');
+    expect((await info('lastsong')).messages[0]).toContain('start');
+    await info('save');
+    expect((await info('favorites')).messages[0]).toContain('one');
+    expect((await info('favorites', 'other')).messages[0]).toContain('No favorites');
+  });
+  it('applies moderator limits, themes and artist or title blocks', async () => {
+    expect((await act({ action: 'manage', command: 'max 2', username: 'a', isMod: false })).ok).toBe(false);
+    await manage('max 2');
+    expect((await request()).ok).toBe(false);
+    await manage('max 5');
+    await manage('limit 1');
+    await manage('theme 90s');
+    match.album.release_date = '2020';
+    expect((await request()).ok).toBe(false);
+    await manage('theme rnb');
+    expect((await request()).ok).toBe(true);
+    expect((await request()).messages[0]).toContain('stream limit');
+    await manage('block artist Artist');
+    expect((await info('mysongs')).messages[0]).toContain('No pending');
+    expect((await request('one', 'another')).ok).toBe(false);
+    await manage('unblock artist Artist');
+    await manage('block song one');
+    expect((await request('one', 'another')).ok).toBe(false);
+    await manage('unblock song one');
+    expect((await request('one', 'another')).ok).toBe(true);
+  });
+  it('enforces 30 seconds and scores changes once, excluding self votes from awards', async () => {
+    await request();
+    await advanceSongRequests(current);
+    current = playing('one', 29999, 'Artist');
+    await advanceSongRequests(current);
+    const vote = (username: string, choice: 'keep' | 'sucks') => act({ action: 'vote', username, choice, trackId: 'one', deviceId: 'studio', startedAt: clock - 30000 });
+    expect((await vote('a', 'keep')).ok).toBe(false);
+    current.track.progressMs = 30000;
+    await vote('dj', 'keep');
+    expect(await songWinner(show)).toBeUndefined();
+    await vote('a', 'sucks');
+    await vote('a', 'keep');
+    await vote('a', 'keep');
+    expect((await info('dj')).messages[0]).toContain('1 keep / 0 skip');
+    expect((await info('djs')).messages[0]).toContain('@dj +1');
+    expect((await songWinner(show))?.username).toBe('dj');
+    expect(await songWinner(show + 1)).toBeUndefined();
+  });
+  it('gives one active viewer golden priority and previews the next songs', async () => {
+    current = playing('start', 9000);
+    await request();
+    for (const user of ['active', 'later']) {
+      for (let i = 0; i < 5; i++) await attend(user, false, false);
+      match = track(user);
+      expect((await request(user, user)).messages[0].includes('Golden')).toBe(user === 'active');
+    }
+    expect((await songRequestStatus(current)).preview).toEqual(['active','one','later']);
+  });
+  it('preserves turns when shuffling and rests artists after two consecutive tracks', () => {
+    const make = (id: string, login: string, artist: string): SongRequest => ({
+      id, name: id, artists: artist, trackId: id, uri: id, durationMs: 180000, requestedAt: +id, requestedBy: login, requestedByDisplay: login,
+    });
+    const state = { ...emptySongRequestState(), show, queue: [make('1','a','X'), make('2','a','Y'), make('3','b','Z')] };
+    manageLineup(state, 'shuffle');
+    expect(new Set(fairQueue(state).slice(0,2).map(s => s.requestedBy)).size).toBe(2);
+    const history = ['4','5'].map(id => ({ ...make(id, 'c','X'), at: Date.now(), show }));
+    expect(readyToSend({ ...state, history }, state.queue[0])).toBe(false);
+    expect(fairQueue({ ...state, history })[0].artists).not.toBe('X');
+    expect(sameSong(state.queue[0], { ...state.queue[0], trackId: 'new', name: '1 - Remaster' })).toBe(true);
+  });
+});

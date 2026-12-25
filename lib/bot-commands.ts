@@ -13,6 +13,7 @@ export type BotCommandId =
   | 'roulette' | 'rbet' | 'rtable' | 'rstop'
   | 'pick3' | 'pick4' | 'p3bet' | 'p4bet' | 'p3table' | 'p4table' | 'p3stop' | 'p4stop'
   | 'stream' | 'np'
+  | 'mysongs' | 'save' | 'favorites' | 'recent' | 'lastsong' | 'dj' | 'djs' | 'songofthestream'
   | 'sr' | 'queue' | 'wrongsong' | 'srremove' | 'skip' | 'srclear'
   | 'clip' | 'poll' | 'elroyoff';
 
@@ -193,7 +194,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
   {
     id: 'songs',
     title: 'Song requests (Spotify)',
-    summary: 'Request songs into the stream music. Mods get the most requests, then VIPs, subs, and followers — brand-new viewers get one at a time.',
+    summary: 'Requests pause offline. Songs get a 60-minute cooldown across releases and a third consecutive song by one artist waits for a change. After 15 minutes, the first requester with five chat messages gets golden priority once per stream.',
     commands: [
       {
         id: 'sr',
@@ -202,13 +203,29 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         description: 'Request a song by name or Spotify link. Mods can use !sr off to stop requests, handoffs and voting together. !sr on restores all three. The host can use !sr hold and !sr resume to pause and resume playback and voting while keeping requests open. !sr replay restores a missed request. !sr pin and !sr unpin control the device. Use !sr pick 1–3 when offered matches.',
         example: '!sr Nuthin but a G Thang · !sr https://open.spotify.com/track/…',
       },
+      { command: '!sr next', description: 'See Spotify’s next three tracks and Elroy’s waiting requests separately.' },
+      { command: '!sr dedicate @viewer song by artist', description: 'Add a dedication to the on-screen song card.' },
+      { id: 'mysongs', command: '!mysongs', description: 'See your requests, queue positions and estimated waits. Spotify edits can change timing.' },
+      { id: 'save', command: '!save', description: 'Bookmark the current stream song in Elroy.' },
+      { id: 'favorites', command: '!favorites', description: 'See your last 50 bookmarks, three per page. Try !favorites 2 for more.' },
+      { id: 'lastsong', command: '!lastsong', description: 'Identify the previous song played on stream.' },
+      { id: 'recent', command: '!recent', description: 'See the last four stream songs.' },
+      { id: 'dj', command: '!dj', description: 'Check your all-time keep and skip votes. Your own votes do not count toward DJ scores.' },
+      { id: 'djs', command: '!djs', description: 'See the five DJs with the most keep votes minus skips.' },
+      { id: 'songofthestream', command: '!songofthestream', description: 'See the leading request by net votes. More keep votes break ties.' },
+      { command: '!sr max 5', audience: 'mod', description: 'Set the length limit in minutes (1–60). Use !sr max default to reset.' },
+      { command: '!sr limit 2', audience: 'mod', description: 'Set a flat waiting limit per viewer (1–20). Use !sr limit default to restore tier limits.' },
+      { command: '!sr theme 90s', audience: 'mod', description: 'Choose 90s by release date, rnb by Spotify genre search, or anything to clear the theme. Applies to new requests.' },
+      { command: '!sr shuffle', audience: 'mod', description: 'Mix the waiting line while preserving fair turns and priority requests.' },
+      { command: '!sr savequeue', audience: 'mod', description: 'Park the waiting line until !sr loadqueue. Restore into an empty line. Songs sent to Spotify stay there.' },
+      { command: '!sr block artist <name>', audience: 'mod', description: 'Block an artist or use !sr block song <title> for all songs with that title. Removes matches from waiting and saved lines. Use !sr unblock artist <name>, !sr unblock song <title> or !sr blocked.' },
       { command: '!sr status', description: 'Check requests, handoffs, skip voting, waiting songs and time left on a break.' },
       { command: '!sr break 15', audience: 'mod', description: 'Pause requests, handoffs and voting for 1–180 minutes. Previous settings return automatically. Use !sr on or !sr off to override the timer.' },
       { command: '!sr protect', audience: 'mod', description: 'Host only. Block skip votes for the current track while requests stay open.' },
       { id: 'queue', command: '!queue', aliases: ['!songlist', '!sq'], description: 'See what\'s up next (🔒 = already sent to Spotify).' },
-      { id: 'sucks', command: '!sucks', description: 'Vote to skip the current track while live. Three skip votes and at least two-thirds support advances Spotify. The host can pause votes with !sr hold.' },
+      { id: 'sucks', command: '!sucks', description: 'Vote to skip after 30 seconds while live. Three skip votes and at least two-thirds support advances Spotify. The host can pause votes with !sr hold.' },
       { id: 'keep', command: '!keep', description: 'Vote to keep the current track. Your latest vote counts once per song.' },
-      { id: 'wrongsong', command: '!wrongsong', description: 'Take back your most recent request.' },
+      { id: 'wrongsong', command: '!wrongsong', description: 'Remove your latest waiting song and immediately correct your request.' },
       { id: 'srremove', command: '!srremove', description: 'Remove a request by its number in !queue, or all of a viewer\'s requests.', audience: 'mod', example: '!srremove 2 · !srremove @someone' },
       { id: 'skip', command: '!skip', aliases: ['!skipsong'], description: 'Skip the song that\'s playing.', audience: 'mod' },
       { id: 'srclear', command: '!srclear', description: 'Clear every waiting request.', audience: 'mod' },
@@ -295,7 +312,7 @@ const CHAT_HELP_TEASERS = [
   'How long have you been with the crew? Type !elroystats to see your follow date, days in chat and monthly points.',
 ];
 
-export const SONG_REQUEST_INVITE = '🎵 Song requests are open! What do you want to hear? Type !sr song title by artist or !sr followed by a Spotify track link. Check your spot with !queue.';
+export const SONG_REQUEST_INVITE = '🎵 Song requests are open! What do you want to hear? Type !sr song title by artist or !sr followed by a Spotify track link. Check your wait with !mysongs.';
 
 export function buildPeriodicCommandHelpMessage(index: number): string {
   return CHAT_HELP_TEASERS[index % CHAT_HELP_TEASERS.length] + ' • More: !elroycommands';

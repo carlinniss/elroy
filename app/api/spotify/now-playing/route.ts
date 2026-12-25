@@ -2,6 +2,7 @@ import { isControlAuthorized } from '@/lib/control-auth';
 import { fetchSpotifyNowPlaying } from '@/lib/spotify';
 import { advanceSongRequests, songRequestStatus } from '@/lib/song-requests';
 import { recordSongPlay } from '@/lib/song-history';
+import { activeShowStart } from '@/lib/recognition';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +20,7 @@ export async function GET(request: Request) {
         return { messages: [], requestedBy: null, intro: null };
       })
       : { messages: [], requestedBy: null, intro: null };
-    await recordSongPlay(snapshot, requests.requestedBy).catch(() => {});
+    if (await activeShowStart()) await recordSongPlay(snapshot, requests.requestedBy).catch(() => {});
     const status = await songRequestStatus(snapshot).catch(() => ({ requestsOn: false, availability: 'waiting' }));
     return Response.json({ ...snapshot, requestMessages: requests.messages, requestedBy: requests.requestedBy, requestIntro: requests.intro, ...status }, {
       headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },

@@ -371,6 +371,14 @@ function entrance(username: string, p: Profile, event: Extract<Activity, { type:
   if (detail) return { username, title: p.badges?.length && visits % 2 === 0 ? p.badges.at(-1)! : title?.title ?? 'Welcome', detail };
 }
 
+export async function goldenEligible(login: string, show: number) {
+  if (!validViewer(login) || Date.now() - show < 15 * 60_000) return false;
+  const raw = await read(profiles, login);
+  if (!raw) return false;
+  const profile = JSON.parse(raw) as Profile;
+  return profile.show === show && (profile.session.chat ?? 0) >= 5;
+}
+
 export async function recordBook(login: string, titlesOnly = false) {
   const raw = await read(profiles, login);
   if (!raw) return 'Your record book starts when you join chat during a live stream.';
