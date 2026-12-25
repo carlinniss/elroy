@@ -54,7 +54,7 @@ const requestLabels = {
   waiting: 'Request playback on hold',
   off: 'Song requests off',
 };
-type TrackCard = { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels; votes?: VoteCount };
+type TrackCard = { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels; votes?: VoteCount; protectedTrack?: boolean };
 type RankCard = { title: string; rows: ViewerRanks['chat']; goal?: string };
 const rankingBots = new Set(['wizebot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot']);
 
@@ -124,6 +124,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const [widgetTrack, setWidgetTrack] = useState<TrackCard | null>(null);
   const ballotRef = useRef<{ trackId: string; deviceId: string; startedAt: number } | null>(null);
   const voteChoices = useRef(new Map<string, string>());
+  const lastSongStatus = useRef(0);
   const pacing = useRef<ChatPacing>({ lastOptional: 0, lastViewer: 0, messages: 0 });
   const gameActiveRef = useRef({ blackjack: true, roulette: true, pick3: true, pick4: true });
   const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
@@ -1947,6 +1948,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         requestedBy?: string | null;
         availability?: keyof typeof requestLabels;
         votes?: VoteCount;
+        protectedTrack?: boolean;
         deviceId?: string;
         startedAt?: number;
         requestIntro?: { name: string; artists: string; releaseYear?: string; requestedByDisplay: string } | null;
@@ -1981,9 +1983,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           requestedBy: data.requestedBy ?? undefined,
           availability: data.availability ?? 'waiting',
           votes: ballot ? data.votes : undefined,
+          protectedTrack: data.protectedTrack,
         };
         setWidgetTrack((prev) => (
-          prev && prev.name === card.name && prev.artists === card.artists && prev.requestedBy === card.requestedBy && prev.availability === card.availability && prev.votes?.keep === card.votes?.keep && prev.votes?.skip === card.votes?.skip
+          prev && prev.name === card.name && prev.artists === card.artists && prev.requestedBy === card.requestedBy && prev.availability === card.availability && prev.votes?.keep === card.votes?.keep && prev.votes?.skip === card.votes?.skip && prev.protectedTrack === card.protectedTrack
             ? prev
             : card
         ));
@@ -2678,13 +2681,16 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         if (data.messages?.length) ballotRef.current = null;
         setWidgetTrack(prev => prev ? { ...prev, votes: data.votes } : prev);
       }
-      const turnedOff = payload.action === 'toggle' && !payload.enabled;
-      if (data.ok && (turnedOff || payload.action === 'hold' || payload.action === 'skip')) {
+      const turnedOff = payload.action === 'break' || (payload.action === 'toggle' && !payload.enabled);
+      if (data.ok && (turnedOff || payload.action === 'hold' || payload.action === 'skip' || payload.action === 'protect')) {
         ballotRef.current = null;
         voteChoices.current.clear();
-        setWidgetTrack(prev => prev ? { ...prev, votes: undefined, availability: turnedOff ? 'off' : prev.availability } : prev);
+        setWidgetTrack(prev => prev ? {
+          ...prev, votes: undefined, availability: turnedOff ? 'off' : prev.availability,
+          protectedTrack: payload.action === 'protect' || (payload.action !== 'toggle' && prev.protectedTrack),
+        } : prev);
       }
-      if (data.ok && (payload.action === 'toggle' || payload.action === 'hold' || payload.action === 'resume' || payload.action === 'pin')) {
+      if (data.ok && (payload.action === 'break' || payload.action === 'toggle' || payload.action === 'hold' || payload.action === 'resume' || payload.action === 'pin')) {
         requestsOpenAt.current = 0;
         if (data.messages?.includes(SONG_REQUEST_INVITE)) {
           lastInviteAt.current = Date.now();
@@ -2962,7 +2968,15 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         case 'np': return void requestSpotifyComment(username);
         case 'sr': {
           const arg0 = command.args[0]?.toLowerCase();
-          if (command.args.length === 1 && (arg0 === 'pin' || arg0 === 'unpin' || arg0 === 'hold' || arg0 === 'resume' || arg0 === 'replay')) {
+          if (command.args.length === 1 && arg0 === 'status') {
+            if (!isMod && Date.now() - lastSongStatus.current < 20_000) return;
+            lastSongStatus.current = Date.now();
+            return void postSongRequestAction({ action: 'status', username });
+          }
+          if (arg0 === 'break' && isMod && command.args.length <= 2 && /^\d*$/.test(command.args[1] ?? '')) {
+            return void postSongRequestAction({ action: 'break', username, isMod, minutes: Number(command.args[1] ?? 15) });
+          }
+          if (command.args.length === 1 && (arg0 === 'protect' || arg0 === 'pin' || arg0 === 'unpin' || arg0 === 'hold' || arg0 === 'resume' || arg0 === 'replay')) {
             if (isBroadcaster) void postSongRequestAction({ action: arg0, username });
             return;
           }
@@ -3296,6 +3310,7 @@ function OverlayWidgets({
                 !sucks {track.votes.skip} · !keep {track.votes.keep} · Skip needs 3+ votes &amp; ⅔ support
               </div>
             ) : null}
+            {track.protectedTrack ? <div style={{ color: '#FDE68A', fontSize: 14 }}>🛡️ Skip voting paused for this song</div> : null}
           </div>
         </div>
       </div>

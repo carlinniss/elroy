@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { allowOptionalPost, groupGameLines } from '@/lib/chat-pacing';
 import { attend, challengeAt, crewGoal, hallOfFame, recordActivity, recordBook, recordCasinoRound, recordTriviaMatch, syncShow, weeklyProgress } from '@/lib/recognition';
 import { rivalry } from '@/lib/rivalries';
-import { handleSongRequestAction, songRequestStatus } from '@/lib/song-requests';
+import { advanceSongRequests, handleSongRequestAction, songRequestStatus } from '@/lib/song-requests';
 import { fetchSpotifyNowPlaying, spotifyUserFetch } from '@/lib/spotify';
 
 vi.mock('@/lib/spotify', () => ({ fetchSpotifyNowPlaying: vi.fn(), spotifyUserFetch: vi.fn() }));
@@ -57,6 +57,49 @@ describe('crew features', () => {
     expect(allowOptionalPost(pace, now + 239999, 0, false, true)).toBe(false);
     expect(allowOptionalPost(pace, now + 240000, 0, false)).toBe(true);
     expect(groupGameLines(['round', 'win', 'x'.repeat(460)])).toEqual(['round • win', 'x'.repeat(460)]);
+  });
+
+  it('restores the previous mode after a timed break and honors manual overrides', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('NEXT_PUBLIC_TWITCH_CHANNEL', 'host');
+    const host = { username: 'host', isMod: true };
+    const pause = (minutes: number) => handleSongRequestAction({ action: 'break', ...host, minutes });
+    const toggle = (enabled: boolean) => handleSongRequestAction({ action: 'toggle', ...host, enabled });
+    const snapshot = { connected: true, playing: true, deviceId: 'studio', track: {
+      name: 'First', id: 'first', artists: ['Artist'], album: '', releaseYear: null, trackUrl: null, durationMs: 210000, progressMs: 30000, isPlaying: true,
+    } };
+    vi.mocked(fetchSpotifyNowPlaying).mockResolvedValue(snapshot);
+    expect((await pause(181)).ok).toBe(false);
+    expect((await pause(0)).ok).toBe(false);
+    await handleSongRequestAction({ action: 'hold', username: 'host' });
+    await pause(15);
+    vi.advanceTimersByTime(60_000);
+    const status = await handleSongRequestAction({ action: 'status', username: 'chatter' });
+    expect(status.messages[0]).toContain('14m00s');
+    await pause(2);
+    expect((await songRequestStatus(snapshot)).availability).toBe('off');
+    vi.advanceTimersByTime(120_000);
+    expect((await songRequestStatus(snapshot)).availability).toBe('waiting');
+    await toggle(true);
+    await pause(1);
+    vi.advanceTimersByTime(60_000);
+    expect((await songRequestStatus(snapshot)).availability).toBe('open');
+    await pause(1);
+    await toggle(false);
+    vi.advanceTimersByTime(60_000);
+    expect((await songRequestStatus(snapshot)).availability).toBe('off');
+    await pause(1);
+    await toggle(true);
+    vi.advanceTimersByTime(60_000);
+    expect((await songRequestStatus(snapshot)).availability).toBe('open');
+    expect((await handleSongRequestAction({ action: 'protect', username: 'viewer' })).ok).toBe(false);
+    await handleSongRequestAction({ action: 'protect', username: 'host' });
+    expect((await songRequestStatus(snapshot)).votes).toBeUndefined();
+    expect((await songRequestStatus(snapshot)).availability).toBe('open');
+    const next = { ...snapshot, track: { ...snapshot.track, id: 'second' } };
+    await advanceSongRequests(next);
+    expect((await songRequestStatus(next)).votes).toEqual({ skip: 0, keep: 0 });
+    expect((await songRequestStatus(snapshot)).protectedTrack).toBe(false);
   });
 
   it('counts one changeable vote per viewer and skips once only after a fresh playback check', async () => {

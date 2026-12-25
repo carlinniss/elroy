@@ -54,6 +54,8 @@ export type SongRequestState = {
   vote?: SongVote;
   enabled: boolean;
   held?: boolean;
+  timedBreak?: { until: number; enabled: boolean; held: boolean };
+  protectedTrack?: { id: string; deviceId: string };
   pinnedDevice?: string;
   lastTurn?: Record<string, number>;
   priorityId?: string;
@@ -78,6 +80,9 @@ export type SongRequestState = {
 };
 
 export type SongRequestAction =
+  | { action: 'break'; username: string; isMod: boolean; minutes: number }
+  | { action: 'status'; username: string }
+  | { action: 'protect'; username: string }
   | { action: 'vote'; username: string; choice: 'sucks' | 'keep'; trackId: string; deviceId: string; startedAt: number }
   | { action: 'request'; username: string; displayName?: string; role: RequesterRole; query: string }
   | { action: 'pin'; username: string }
@@ -107,16 +112,23 @@ export function emptySongRequestState(): SongRequestState {
 }
 
 async function loadState(): Promise<SongRequestState> {
+  let state = emptySongRequestState();
   if (hasRedisStorage()) {
     const raw = await redisCommand(['GET', STATE_KEY]);
     if (typeof raw === 'string' && raw) {
-      const state = { ...emptySongRequestState(), ...JSON.parse(raw) };
+      state = { ...state, ...JSON.parse(raw) };
       state.queue = fairQueue(state);
-      return state;
     }
-    return emptySongRequestState();
+  } else {
+    state = globalStore.__elroySongRequests ?? state;
   }
-  return globalStore.__elroySongRequests ?? emptySongRequestState();
+  // Persist an absolute deadline so an OBS reload or server restart cannot lose the timer.
+  if (state.timedBreak && state.timedBreak.until <= Date.now()) {
+    state.enabled = state.timedBreak.enabled;
+    state.held = state.timedBreak.held;
+    delete state.timedBreak;
+  }
+  return state;
 }
 
 async function saveState(state: SongRequestState) {
@@ -413,13 +425,53 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
   const login = req.username.trim().toLowerCase();
   const state = await loadState();
   if (req.action === 'vote') return castVote(state, req, login);
+  if (req.action === 'status') {
+    const snapshot = await fetchSpotifyNowPlaying().catch(() => null);
+    const parts = ['🎵 Requests ' + (state.enabled ? 'ON' : 'OFF')];
+    if (state.timedBreak) parts.push('break: ' + formatDuration(state.timedBreak.until - Date.now()) + ' left');
+    const ready = snapshot?.playing && snapshot.deviceId && (!state.pinnedDevice || snapshot.deviceId === state.pinnedDevice);
+    const paused = !state.enabled || state.held;
+    if (paused) parts.push('handoffs paused');
+    else if (!ready) parts.push(state.pinnedDevice ? 'waiting for pinned device' : 'waiting for Spotify');
+    else if ((state.pushRetryAt ?? 0) > Date.now()) parts.push('handoffs retrying');
+    else parts.push('handoffs ON');
+    if (snapshot && protectedNow(state, snapshot)) parts.push('track protected');
+    const voting = snapshot && ballotOpen(state, snapshot) && await activeShowStart();
+    parts.push('voting ' + (voting ? 'ON' : 'OFF'), state.queue.length + ' waiting');
+    if (state.pushed) parts.push('sent to Spotify: ' + state.pushed.name);
+    return { ok: true, messages: [parts.join(' · ')] };
+  }
+  if (req.action === 'break') {
+    if (!req.isMod) return { ok: false, messages: [] };
+    if (!Number.isInteger(req.minutes) || req.minutes < 1 || req.minutes > 180) {
+      return { ok: false, messages: ['Type !sr break 15 for a 15-minute break (1–180 minutes).'] };
+    }
+    state.timedBreak = {
+      until: Date.now() + req.minutes * 60_000,
+      enabled: state.timedBreak?.enabled ?? state.enabled,
+      held: state.timedBreak?.held ?? Boolean(state.held),
+    };
+    state.enabled = false;
+    state.held = true;
+    delete state.vote;
+    await saveState(state);
+    return { ok: true, messages: ['🎵 Requests, handoffs and voting paused for ' + req.minutes + ' min. Previous settings return automatically.'] };
+  }
 
-  if (req.action === 'pin' || req.action === 'unpin' || req.action === 'hold' || req.action === 'resume' || req.action === 'replay') {
+  if (req.action === 'protect' || req.action === 'pin' || req.action === 'unpin' || req.action === 'hold' || req.action === 'resume' || req.action === 'replay') {
     const host = (process.env.NEXT_PUBLIC_TWITCH_CHANNEL || '').trim().replace(/^#/, '').toLowerCase();
     if (!host || login !== host) return { ok: false, messages: [] };
     const wasHeld = state.held;
     let message: string;
-    if (req.action === 'pin') {
+    if (req.action === 'protect') {
+      const snapshot = await fetchSpotifyNowPlaying(true);
+      if (!snapshot.playing || !snapshot.track?.id || !snapshot.deviceId || (state.pinnedDevice && state.pinnedDevice !== snapshot.deviceId)) {
+        return { ok: false, messages: ['Play a song on your stream device before using !sr protect.'] };
+      }
+      state.protectedTrack = { id: snapshot.track.id, deviceId: snapshot.deviceId };
+      delete state.vote;
+      message = '🛡️ Skip votes paused for ' + snapshot.track.name + ' until the song changes.';
+    } else if (req.action === 'pin') {
       const device = (await fetchSpotifyNowPlaying()).deviceId;
       if (!device) return { ok: false, messages: ['Play a track on your stream device, then type !sr pin.'] };
       state.pinnedDevice = device;
@@ -455,7 +507,9 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
 
   if (req.action === 'toggle') {
     if (!req.isMod || typeof req.enabled !== 'boolean') return { ok: false, messages: [] };
-    if (req.enabled && state.enabled && !state.held) return { ok: true, messages: ['🎵 Song requests are already ON.'] };
+    if (req.enabled && state.enabled && !state.held && !state.protectedTrack) return { ok: true, messages: ['🎵 Song requests are already ON.'] };
+    delete state.timedBreak;
+    delete state.protectedTrack;
     state.enabled = req.enabled;
     state.held = !req.enabled;
     delete state.vote;
@@ -603,9 +657,14 @@ export function requestAvailability(state: SongRequestState, snapshot: SpotifyNo
   return 'open';
 }
 
+function protectedNow(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
+  const track = state.protectedTrack;
+  return Boolean(track && track.id === snapshot.track?.id && track.deviceId === snapshot.deviceId);
+}
+
 function ballotOpen(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
   const track = snapshot.track;
-  return state.enabled && !state.held && snapshot.connected && snapshot.playing && snapshot.deviceId
+  return state.enabled && !state.held && !protectedNow(state, snapshot) && snapshot.connected && snapshot.playing && snapshot.deviceId
     && (!state.pinnedDevice || state.pinnedDevice === snapshot.deviceId)
     && track?.id && track.progressMs != null && track.durationMs - track.progressMs > 6000
     && Date.now() - (state.lastSkipAt ?? 0) >= SKIP_DEBOUNCE_MS;
@@ -657,7 +716,7 @@ export async function songRequestStatus(snapshot: SpotifyNowPlayingSnapshot) {
   const ballot = state.vote && samePlay(state.vote, snapshot) ? state.vote : undefined;
   const votes = ballotOpen(state, snapshot) && !ballot?.closed ? tally(ballot) : undefined;
   const startedAt = votes ? Date.now() - (snapshot.track?.progressMs ?? 0) : undefined;
-  return { requestsOn: state.enabled, availability: requestAvailability(state, snapshot), votes, startedAt };
+  return { requestsOn: state.enabled, availability: requestAvailability(state, snapshot), votes, startedAt, protectedTrack: protectedNow(state, snapshot) };
 }
 
 export function advanceSongRequests(snapshot?: SpotifyNowPlayingSnapshot, opts: { deliver?: boolean } = { deliver: true }) {
@@ -675,6 +734,13 @@ async function tickSongRequests(
 }> {
   const state = await loadState();
   const pendingOutbox = state.outbox;
+  if (state.protectedTrack) {
+    const playback = snapshot ?? await fetchSpotifyNowPlaying();
+    if (playback.playing && playback.track && playback.deviceId === state.protectedTrack.deviceId && playback.track.id !== state.protectedTrack.id) {
+      delete state.protectedTrack;
+      await saveState(state);
+    }
+  }
   if (!state.queue.length && !state.pushed && !state.playing) {
     if (opts.deliver && pendingOutbox && (pendingOutbox.messages.length || pendingOutbox.intro)) {
       state.outbox = undefined;

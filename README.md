@@ -187,6 +187,8 @@ Viewers can request a track with `!sr song by artist` or paste a Spotify track l
 
 The host or a mod can type `!sr off` to close viewer requests, pause handoffs and stop skip voting together. `!sr on` restores all three, including after a manual hold. Waiting songs keep their place. Anything already sent to Spotify stays in its queue.
 
+Use `!sr break 15` for a 15-minute pause. The host or a mod can choose 1–180 minutes. The previous settings return automatically unless you override the timer with `!sr on` or `!sr off`. Anyone can check `!sr status` for the countdown, queue and voting state. The host can use `!sr protect` to block skip votes until the song changes.
+
 While Spotify is playing on the stream computer, the broadcaster can type `!sr pin` to tie requests to that device. Use `!sr hold` and `!sr resume` to pause and resume handoffs and voting while still accepting requests. Use `!sr replay` to bring the last missed request back to the front of Elroy's line.
 
 ### Monthly ranks and daily bounty
