@@ -199,7 +199,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         id: 'sr',
         command: '!sr',
         aliases: ['!songrequest'],
-        description: 'Request a song by name or Spotify track link. Mods can toggle intake with !sr on/off. Host: !sr hold/resume pauses or resumes handoffs; !sr replay restores the last missed request. !sr pin/unpin selects or releases the active stream device. Use !sr pick 1–3 when offered matches.',
+        description: 'Request a song by name or Spotify link. Mods can use !sr off to stop requests, handoffs and voting together. !sr on restores all three. The host can use !sr hold and !sr resume to pause and resume playback and voting while keeping requests open. !sr replay restores a missed request. !sr pin and !sr unpin control the device. Use !sr pick 1–3 when offered matches.',
         example: '!sr Nuthin but a G Thang · !sr https://open.spotify.com/track/…',
       },
       { id: 'queue', command: '!queue', aliases: ['!songlist', '!sq'], description: 'See what\'s up next (🔒 = already sent to Spotify).' },

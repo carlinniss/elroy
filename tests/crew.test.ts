@@ -78,7 +78,14 @@ describe('crew features', () => {
     await syncShow(true, now, false);
     await handleSongRequestAction({ action: 'hold', username: 'host' });
     expect((await vote('a')).ok).toBe(false);
-    await handleSongRequestAction({ action: 'resume', username: 'host' });
+    const toggle = (enabled: boolean) => handleSongRequestAction({ action: 'toggle', username: 'host', isMod: true, enabled });
+    await toggle(true);
+    expect((await vote('a')).votes).toEqual({ skip: 1, keep: 0 });
+    await toggle(false);
+    expect((await songRequestStatus(snapshot)).availability).toBe('off');
+    expect((await vote('b')).ok).toBe(false);
+    await toggle(true);
+    expect((await songRequestStatus(snapshot)).votes).toEqual({ skip: 0, keep: 0 });
     await vote('a');
     await vote('a');
     await vote('b');

@@ -79,6 +79,15 @@ describe('song request helpers', () => {
     expect(planSongRequestTick(state, { playing: false, track: null }).push).toBeNull();
   });
 
+  it('keeps the waiting queue intact for older OFF states without a hold flag', () => {
+    const state = { ...emptySongRequestState(), enabled: false, queue: [req(1), req(2)] };
+    const nearEnd = playing('current', 190_000);
+    const paused = planSongRequestTick(state, nearEnd);
+    expect(paused.push).toBeNull();
+    expect(paused.state.queue).toEqual(state.queue);
+    expect(planSongRequestTick({ ...paused.state, enabled: true }, nearEnd).push?.id).toBe('r1');
+  });
+
   it('lists the line with the locked-in song first', () => {
     const state = { ...emptySongRequestState(), pushed: { ...req(9, 'zed'), pushedAt: 0 }, queue: [req(1), req(2, 'bob')] };
     const message = formatQueueMessage(state);

@@ -2678,9 +2678,11 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         if (data.messages?.length) ballotRef.current = null;
         setWidgetTrack(prev => prev ? { ...prev, votes: data.votes } : prev);
       }
-      if (data.ok && (payload.action === 'hold' || payload.action === 'skip')) {
+      const turnedOff = payload.action === 'toggle' && !payload.enabled;
+      if (data.ok && (turnedOff || payload.action === 'hold' || payload.action === 'skip')) {
         ballotRef.current = null;
-        setWidgetTrack(prev => prev ? { ...prev, votes: undefined } : prev);
+        voteChoices.current.clear();
+        setWidgetTrack(prev => prev ? { ...prev, votes: undefined, availability: turnedOff ? 'off' : prev.availability } : prev);
       }
       if (data.ok && (payload.action === 'toggle' || payload.action === 'hold' || payload.action === 'resume' || payload.action === 'pin')) {
         requestsOpenAt.current = 0;
@@ -2688,6 +2690,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           lastInviteAt.current = Date.now();
           lastCommandHelpAtRef.current = Date.now();
         }
+        if (payload.action === 'toggle' && payload.enabled) void pollSpotifyNowPlaying();
       }
       for (const line of data.messages ?? []) {
         if (line.trim()) void sayChat(line);
@@ -2695,7 +2698,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     } catch (error) {
       console.warn('Song request failed', error);
     }
-  }, [controlHeaders, sayChat]);
+  }, [controlHeaders, pollSpotifyNowPlaying, sayChat]);
 
   const announceTriviaSeason = useCallback(async (user: string) => {
     try {

@@ -189,7 +189,7 @@ export function formatQueueMessage(state: SongRequestState, max = 5, playback?: 
   } else if (!playback && state.playing) {
     lines.unshift('Playing: ' + state.playing.name + ' (@' + state.playing.requestedByDisplay + ')');
   }
-  const status = (state.enabled ? 'Requests ON' : 'Requests OFF') + (state.held ? ' · handoffs on hold' : '');
+  const status = state.enabled ? (state.held ? 'Requests ON · handoffs on hold' : 'Requests ON') : 'Requests OFF';
   if (!lines.length) return `🎵 ${status} · line is empty${state.enabled ? ' — !sr <song> to add one.' : '.'}`;
   const more = state.queue.length > max ? ` · +${state.queue.length - max} more` : '';
   let message = `🎵 ${status} · ${lines.join(' · ')}${more}`;
@@ -245,7 +245,7 @@ export function planSongRequestTick(
 
   let push: SongRequest | null = null;
   if ((next.pushRetryAt ?? 0) > now) return { state: next, push: null, messages, verifyPushed };
-  if (!next.held && !next.pushed && next.queue.length && snapshot.playing && current && current.durationMs > 0) {
+  if (next.enabled && !next.held && !next.pushed && next.queue.length && snapshot.playing && current && current.durationMs > 0) {
     const remaining = current.durationMs - (current.progressMs ?? 0);
     if (remaining <= PUSH_WHEN_REMAINING_MS) {
       push = next.queue.shift()!;
@@ -438,6 +438,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
       delete state.missed;
       message = 'Back at the front of Elroy’s line: ' + missed.name + (state.held ? '. Handoffs are still on hold.' : '.');
     } else {
+      if (!state.enabled) return { ok: false, messages: ['Song requests are OFF. Type !sr on to reopen requests, playback and voting.'] };
       state.held = req.action === 'hold';
       if (state.held) delete state.vote;
       message = state.held ? 'Song handoffs paused. Elroy will hold pending requests until !sr resume.' : 'Song handoffs resumed.';
@@ -453,11 +454,16 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
   }
 
   if (req.action === 'toggle') {
-    if (!req.isMod) return { ok: false, messages: [] };
-    if (req.enabled && state.enabled) return { ok: true, messages: ['🎵 Song requests are already ON.'] };
+    if (!req.isMod || typeof req.enabled !== 'boolean') return { ok: false, messages: [] };
+    if (req.enabled && state.enabled && !state.held) return { ok: true, messages: ['🎵 Song requests are already ON.'] };
     state.enabled = req.enabled;
+    state.held = !req.enabled;
+    delete state.vote;
     await saveState(state);
-    const message = req.enabled ? await openingMessage(state, '🎵 Song requests are ON.') : '🎵 Song requests are OFF.';
+    const message = req.enabled
+      ? await openingMessage(state, '🎵 Song requests, handoffs and voting are ON.')
+      : '🎵 Song requests, handoffs and voting are OFF. Waiting songs saved.' +
+        (state.pushed ? ' Already sent to Spotify: ' + state.pushed.name + '.' : '');
     return { ok: true, messages: [message] };
   }
 
@@ -599,7 +605,7 @@ export function requestAvailability(state: SongRequestState, snapshot: SpotifyNo
 
 function ballotOpen(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
   const track = snapshot.track;
-  return !state.held && snapshot.connected && snapshot.playing && snapshot.deviceId
+  return state.enabled && !state.held && snapshot.connected && snapshot.playing && snapshot.deviceId
     && (!state.pinnedDevice || state.pinnedDevice === snapshot.deviceId)
     && track?.id && track.progressMs != null && track.durationMs - track.progressMs > 6000
     && Date.now() - (state.lastSkipAt ?? 0) >= SKIP_DEBOUNCE_MS;

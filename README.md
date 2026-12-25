@@ -185,7 +185,9 @@ Example: `!p3bet straight 420 50` · `!p4bet box 1234 25`
 
 Viewers can request a track with `!sr song by artist` or paste a Spotify track link after `!sr`. If several recordings match, the requester has two minutes to reply with `!sr pick 1`, `2`, or `3`. Use `!queue` to see what is playing, what Elroy has already sent to Spotify, and whose turn is coming up.
 
-While Spotify is playing on the stream computer, the broadcaster can type `!sr pin` to tie requests to that device. Use `!sr hold` before a stretch of host-selected music and `!sr resume` when chat can take turns again. Viewers can still add requests on hold. Anything already sent to Spotify stays in its queue. Use `!sr replay` to bring the last missed request back to the front of Elroy's line.
+The host or a mod can type `!sr off` to close viewer requests, pause handoffs and stop skip voting together. `!sr on` restores all three, including after a manual hold. Waiting songs keep their place. Anything already sent to Spotify stays in its queue.
+
+While Spotify is playing on the stream computer, the broadcaster can type `!sr pin` to tie requests to that device. Use `!sr hold` and `!sr resume` to pause and resume handoffs and voting while still accepting requests. Use `!sr replay` to bring the last missed request back to the front of Elroy's line.
 
 ### Monthly ranks and daily bounty
 
