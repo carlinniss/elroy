@@ -29,6 +29,7 @@ export type SpotifyConnectionIssue =
 
 export type SpotifyNowPlayingSnapshot = {
   deviceId?: string;
+  pausedOnComputer?: boolean;
   /** Only an explicit null context confirms standalone playback. */
   hasContext?: boolean;
   repeatState?: 'off' | 'track' | 'context' | 'unknown';
@@ -61,7 +62,7 @@ type SpotifyPlayback = {
   repeat_state?: string;
   shuffle_state?: boolean;
   smart_shuffle?: boolean;
-  device?: { id?: string; is_restricted?: boolean };
+  device?: { id?: string; is_restricted?: boolean; is_active?: boolean; type?: string };
   is_playing?: boolean;
   progress_ms?: number;
   item?: SpotifyTrack | null;
@@ -353,6 +354,8 @@ async function fetchSpotifyNowPlayingFresh(): Promise<SpotifyNowPlayingSnapshot>
   return {
     connected: true,
     deviceId: playback.device?.is_restricted ? undefined : playback.device?.id,
+    pausedOnComputer: playback.is_playing === false && playback.device?.is_active === true &&
+      playback.device.type?.toLowerCase() === 'computer' && playback.device.is_restricted === false,
     hasContext: playback.context === undefined ? undefined : playback.context !== null,
     repeatState: playback.repeat_state === 'off' || playback.repeat_state === 'track' || playback.repeat_state === 'context'
       ? playback.repeat_state : 'unknown',

@@ -7,6 +7,8 @@ export type Play = Song & { at: number; show: number };
 export type Lineup = {
   /** Missing in older saved queues. Only an explicit opt-out allows consecutive requests. */
   rotation?: boolean;
+  /** Host-selected track Spotify returns to at zero after standalone playback ends. */
+  standbyId?: string;
   history?: Play[];
   saved?: SongRequest[];
   blocked?: { kind: 'artist' | 'song'; name: string }[];
@@ -41,7 +43,7 @@ export function recentlyPlayed(state: Lineup, song: Song) {
   return state.history?.some(item => Date.now() - item.at < 3600000 && sameSong(item, song));
 }
 export function isBlocked(state: Lineup, song: Song) {
-  return state.blocked?.some(rule => rule.kind === 'artist'
+  return state.standbyId === song.trackId || state.blocked?.some(rule => rule.kind === 'artist'
     ? song.artists.split(', ').some(name => normalize(name) === normalize(rule.name))
     : title(rule.name) === title(song.name));
 }

@@ -22,7 +22,8 @@ export async function spotifyLine(snapshot: SpotifyNowPlayingSnapshot, fresh = f
     const res = await spotifyUserFetch('/me/player/queue');
     if (res?.ok) {
       const data = await res.json() as { currently_playing?: Item; queue?: Item[] };
-      if (data.currently_playing && sameSong(fromTrack(track), song(data.currently_playing)) && Array.isArray(data.queue)) {
+      if (data.currently_playing && (snapshot.playing ? sameSong(fromTrack(track), song(data.currently_playing))
+        : data.currently_playing.id === track.id) && Array.isArray(data.queue)) {
         const line = data.queue.map(song);
         cached = { at: Date.now(), device: deviceId, id: track.id, line };
         return line;
@@ -72,4 +73,24 @@ export async function verifiedLine(show: number, snapshot: SpotifyNowPlayingSnap
     fresh.track.progressMs == null || snapshot.track.progressMs == null ||
     Math.abs(fresh.track.progressMs - snapshot.track.progressMs) > 8000 || await activeShowStart() !== show) return null;
   return line;
+}
+
+export function atStandby(snapshot: SpotifyNowPlayingSnapshot, id?: string) {
+  return Boolean(id && snapshot.connected && !snapshot.playing && snapshot.pausedOnComputer && snapshot.deviceId &&
+    snapshot.repeatState === 'off' && snapshot.hasContext === false && snapshot.track?.id === id &&
+    snapshot.track.progressMs === 0);
+}
+
+/** Never issue a bare resume. A manual pause or queue change cancels the operation. */
+export async function startFromStandby(show: number, snapshot: SpotifyNowPlayingSnapshot, id: string, uri: string) {
+  if (!atStandby(snapshot, id) || !snapshot.deviceId || !/^spotify:track:[a-zA-Z0-9]{22}$/.test(uri)
+    || uri === 'spotify:track:' + id || !await stillLive(show)) return null;
+  const line = await spotifyLine(snapshot, true);
+  if (line?.length !== 0) return null;
+  const fresh = await fetchSpotifyNowPlaying(true);
+  if (fresh.deviceId !== snapshot.deviceId || !atStandby(fresh, id) || await activeShowStart() !== show) return null;
+  invalidateLine();
+  return spotifyUserFetch('/me/player/play?device_id=' + encodeURIComponent(snapshot.deviceId), {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uris: [uri] }),
+  });
 }

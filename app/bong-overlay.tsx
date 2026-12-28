@@ -2984,6 +2984,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
             songInfoTimes.current.set('next', Date.now());
             return void postSongRequestAction({ action: 'info', command: 'next', username });
           }
+          if (arg0 === 'standby') {
+            if (isBroadcaster) void postSongRequestAction({ action: 'standby', username, target: command.args[1] ?? '' });
+            return;
+          }
           if (['rotation', 'max', 'limit', 'theme', 'block', 'blocked', 'unblock', 'shuffle', 'savequeue', 'loadqueue'].includes(arg0)) {
             if (isMod) void postSongRequestAction({ action: 'manage', username, isMod, command: arg });
             return;

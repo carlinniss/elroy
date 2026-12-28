@@ -15,7 +15,7 @@ import { activeShowStart, goldenEligible, recordActivity } from '@/lib/recogniti
 import { isOffensiveUsername } from '@/lib/offensive-username';
 import { artistResting, emptyPlaybackLine, fromTrack, isBlocked, manageLineup, notePlay, playlistTurn, preceding, readyToSend, recentlyPlayed, sameSong, upcoming, waitLabel, type Lineup } from '@/lib/song-lineup';
 import { bookmarks, djStats, rateSong, winnerCard, type SongScores } from '@/lib/song-community';
-import { clearStreamRepeat, invalidateLine, spotifyLine, stillLive, verifiedLine, type SpotifyLine } from '@/lib/spotify-lineup';
+import { atStandby, clearStreamRepeat, invalidateLine, spotifyLine, startFromStandby, stillLive, verifiedLine, type SpotifyLine } from '@/lib/spotify-lineup';
 
 const STATE_KEY = 'elroy:sr:state';
 export const MAX_QUEUE = 20;
@@ -64,6 +64,7 @@ export type SongRequestState = Lineup & SongScores & {
   missingSince?: number;
   syncHold?: boolean;
   repeatRetry?: { device: string; at: number };
+  standbyRetryAt?: number;
   vote?: SongVote;
   enabled: boolean;
   held?: boolean;
@@ -93,6 +94,7 @@ export type SongRequestState = Lineup & SongScores & {
 };
 
 export type SongRequestAction =
+  | { action: 'standby'; username: string; target: string }
   | { action: 'manage'; username: string; isMod: boolean; command: string }
   | { action: 'info'; username: string; command: 'next' | 'mysongs' | 'lastsong' | 'recent' | 'favorites' | 'save' | 'dj' | 'djs' | 'songofthestream'; page?: number }
   | { action: 'break'; username: string; isMod: boolean; minutes: number }
@@ -510,6 +512,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
     }
     if (!show) parts.push('offline pause');
     else if (paused) parts.push('handoffs paused');
+    else if (snapshot && atStandby(snapshot, state.standbyId) && (!state.pinnedDevice || snapshot.deviceId === state.pinnedDevice)) parts.push('standby · waiting for a request');
     else if (!ready) parts.push(state.pinnedDevice ? 'waiting for pinned device' : 'waiting for Spotify');
     else if (snapshot?.repeatState !== 'off') parts.push('waiting for repeat off');
     else if (playlistTurn(state, snapshot, line)) parts.push('playlist turn next');
@@ -547,12 +550,26 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
     return { ok: true, messages: ['🎵 Requests, handoffs and voting paused for ' + req.minutes + ' min. Previous settings return automatically.'] };
   }
 
-  if (req.action === 'protect' || req.action === 'pin' || req.action === 'unpin' || req.action === 'hold' || req.action === 'resume' || req.action === 'replay') {
+  if (req.action === 'standby' || req.action === 'protect' || req.action === 'pin' || req.action === 'unpin' || req.action === 'hold' || req.action === 'resume' || req.action === 'replay') {
     const host = (process.env.NEXT_PUBLIC_TWITCH_CHANNEL || '').trim().replace(/^#/, '').toLowerCase();
     if (!host || login !== host) return { ok: false, messages: [] };
     const wasHeld = state.held;
     let message: string;
-    if (req.action === 'protect') {
+    if (req.action === 'standby') {
+      if (req.target === 'off') {
+        delete state.standbyId;
+        message = 'Standby recovery off. Paused Spotify playback stays paused.';
+      } else {
+        const id = parseSpotifyTrackRef(req.target);
+        if (!id) return { ok: false, messages: ['Use !sr standby <Spotify track link> or !sr standby off.'] };
+        if (upcoming(state).some(item => item.trackId === id) || state.saved?.some(item => item.trackId === id)) {
+          return { ok: false, messages: ['That track is already in the request line.'] };
+        }
+        state.standbyId = id;
+        message = 'Standby recovery on. Only the selected track paused at 0:00 can start a waiting request.';
+      }
+      delete state.standbyRetryAt;
+    } else if (req.action === 'protect') {
       const snapshot = await fetchSpotifyNowPlaying(true);
       if (!snapshot.playing || !snapshot.track?.id || !snapshot.deviceId || (state.pinnedDevice && state.pinnedDevice !== snapshot.deviceId)) {
         return { ok: false, messages: ['Play a song on your stream device before using !sr protect.'] };
@@ -885,6 +902,32 @@ export function advanceSongRequests(snapshot?: SpotifyNowPlayingSnapshot, opts: 
   return withQueue(() => tickSongRequests(snapshot, opts));
 }
 
+async function recoverStandby(state: SongRequestState, now: SpotifyNowPlayingSnapshot, show: number) {
+  const candidate = state.queue[0];
+  if (!state.enabled || state.held || !state.standbyId || !now.deviceId || !atStandby(now, state.standbyId) ||
+      state.pushed || !candidate || !readyToSend(state, candidate) || (state.pushRetryAt ?? 0) > Date.now() ||
+      (state.standbyRetryAt ?? 0) > Date.now()) return;
+  // Persist a delay before the write so a timeout or app restart cannot cause a rapid replay.
+  state.standbyRetryAt = Date.now() + 60000;
+  await saveState(state);
+  const res = await startFromStandby(show, now, state.standbyId, candidate.uri);
+  if (res?.ok) {
+    state.queue.shift();
+    state.pushed = { ...candidate, pushedAt: Date.now(), introduced: true, queuedByElroy: { show, deviceId: now.deviceId } };
+    state.playing = null;
+    delete state.vote;
+    delete state.missingSince;
+    delete state.syncHold;
+    delete state.standbyRetryAt;
+    if (state.priorityId === candidate.id) delete state.priorityId;
+    state.lastTurn = { ...state.lastTurn, [candidate.requestedBy]: Date.now() };
+    state.queue = fairQueue(state);
+  } else if (res?.status === 429) {
+    state.standbyRetryAt = Date.now() + Math.max(60, Number(res.headers.get('Retry-After')) || 0) * 1000;
+  }
+  await saveState(state);
+}
+
 async function tickSongRequests(
   snapshot?: SpotifyNowPlayingSnapshot,
   opts: { deliver?: boolean } = { deliver: true },
@@ -899,7 +942,11 @@ async function tickSongRequests(
   const show = await activeShowStart();
   if (!show) return idle;
   const now = snapshot ?? await fetchSpotifyNowPlaying();
-  if (!now.connected || !now.deviceId || !now.playing || !now.track || (state.pinnedDevice && state.pinnedDevice !== now.deviceId)) return idle;
+  if (!now.connected || !now.deviceId || !now.track || (state.pinnedDevice && state.pinnedDevice !== now.deviceId)) return idle;
+  if (!now.playing) {
+    await recoverStandby(state, now, show);
+    return idle;
+  }
   const changedShow = state.show !== show;
   if (changedShow) {
     state.show = show;

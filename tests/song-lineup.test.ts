@@ -214,6 +214,65 @@ describe('playlist rotation and repeat', () => {
   });
 });
 
+describe('host-approved standby recovery', () => {
+  const id = 'A'.repeat(22);
+  const wanted = 'B'.repeat(22);
+  const configure = (username = 'host', target = 'spotify:track:' + id) => act({ action: 'standby', username, target });
+  const startCalls = () => api.mock.calls.filter(([path]) => path.startsWith('/me/player/play?'));
+  async function standby() {
+    current = { ...playing(id, 0), hasContext: false, playing: false };
+    current.track.isPlaying = false;
+    Object.assign(current, { pausedOnComputer: true });
+    await configure();
+    match = track(wanted);
+  }
+  it('stays silent without requests and starts only the selected request once, with credit and voting', async () => {
+    await standby();
+    await advanceSongRequests(current);
+    expect(api).not.toHaveBeenCalled();
+    await request();
+    api.mockResolvedValueOnce(Response.json({ currently_playing: track(id), queue: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await Promise.all([advanceSongRequests(current), advanceSongRequests(current)]);
+    expect(startCalls()).toEqual([['/me/player/play?device_id=studio', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uris: ['spotify:track:' + wanted] }),
+    }]]);
+    current = playing(wanted, 35000, 'Artist');
+    expect((await advanceSongRequests(current)).requestedBy).toBe('dj');
+    expect((await songRequestStatus(current)).votes).toEqual({ keep: 0, skip: 0 });
+    expect((await info('mysongs')).messages[0]).toContain('No pending');
+  });
+  it('guards the host setting and excludes the idle song from requests', async () => {
+    expect((await configure('viewer')).ok).toBe(false);
+    await standby();
+    match = track(id);
+    expect((await request()).messages[0]).toContain('blocked');
+    await configure('host', 'off');
+    match = track(wanted);
+    await request();
+    await advanceSongRequests(current);
+    expect(startCalls()).toHaveLength(0);
+  });
+  it.each(['mid-track','other track','device','playlist','manual queue','hold','off','offline','unconfirmed queue','changed during check'])('respects %s', async reason => {
+    await standby();
+    await request();
+    if (reason === 'mid-track') current.track.progressMs = 1;
+    if (reason === 'other track') current.track.id = 'different';
+    if (reason === 'device') Object.assign(current, { pausedOnComputer: false });
+    if (reason === 'playlist') current.hasContext = true;
+    if (reason === 'manual queue') queue = [track('manual')];
+    if (reason === 'hold') await act({ action: 'hold', username: 'host' });
+    if (reason === 'off') await act({ action: 'toggle', username: 'host', isMod: true, enabled: false });
+    if (reason === 'offline') await syncShow(false, 0, false);
+    if (reason === 'unconfirmed queue') api.mockResolvedValueOnce(Response.json({ queue: [] }));
+    if (reason === 'changed during check') vi.mocked(fetchSpotifyNowPlaying).mockResolvedValueOnce(playing('manual'));
+    await advanceSongRequests(current);
+    expect(startCalls()).toHaveLength(0);
+    expect((await info('mysongs')).messages[0]).toContain('#1');
+  });
+});
+
 describe('Spotify handoff safety', () => {
   it('queues at playlist start, handles an early Next and waits for another playlist turn', async () => {
     current = playing('playlist', 0);
