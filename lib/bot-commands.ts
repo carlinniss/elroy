@@ -6,6 +6,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  */
 export type BotCommandId =
   | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'spotlight'
+  | 'callme' | 'birthday' | 'favorite' | 'entrance' | 'respect'
   | 'trivia' | 'leaderboard' | 'answer' | 'records'
   | 'hall' | 'goal' | 'weekly' | 'rival' | 'sucks' | 'keep'
   | 'chips' | 'bjtop' | 'loan' | 'debt' | 'give' | 'season'
@@ -48,7 +49,12 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         example: 'Elroy what game are we on?',
       },
       { id: 'ranks', command: '!elroyranks', description: 'See the monthly top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
-      { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points.' },
+      { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points. Entrance cards celebrate 1, 3, 5, 7 and 10 years following.' },
+      { id: 'callme', command: '!callme', description: 'Pick a public nickname for Elroy to use. Use 2–18 letters, numbers, _ or -. Type !callme off to remove it.', example: '!callme Ace' },
+      { id: 'birthday', command: '!birthday', description: 'Optional public birthday shoutout when you chat on your birthday. Share only MM/DD, never a year. Your command is public. Type !birthday off to remove the saved date.', example: '!birthday 04/20' },
+      { id: 'favorite', command: '!elroyfavorite', description: 'Share a favorite artist or game for public callbacks. Try !elroyfavorite artist Prince. Replace the name with off to remove a favorite.', example: '!elroyfavorite game Tekken' },
+      { id: 'entrance', command: '!entrance', description: 'After chatting in five streams, choose vinyl, arcade or royal as your signature entrance line. Type !entrance off to clear it.', example: '!entrance arcade' },
+      { id: 'respect', command: '!respect', description: 'Nominate another chatter for Community MVP once per stream. Add welcome, help or fun to say why. Watch for the result on screen at the end.', example: '!respect @viewer help' },
       { id: 'records', command: '!elroyrecords', description: 'Your attendance streak, music, games and personal bests. Add titles to see the titles you’ve earned.', example: '!elroyrecords titles' },
       { id: 'goal', command: '!elroygoal', description: 'Earn 12 crew points together to unlock double trivia points for the rest of the stream. Each viewer can earn four.' },
       { id: 'weekly', command: '!elroyweekly', description: 'See your progress toward this week’s exclusive title. The challenge changes every Monday.' },
@@ -306,9 +312,11 @@ export function buildCommandsPageUrl(origin?: string): string {
 const CHAT_HELP_TEASERS = [
   'Chat can start a crew challenge! Type !elroybounty, then !trivia. Win five rounds with at least three different winners before time runs out and each contributor earns 100 OG chips.',
   'Your turn to deal. Type !bj to open blackjack or grab a seat, then !bet 50 when betting opens. On your turn, type !hit for a card or !stand to hold.',
+  'Who made you feel welcome? Type !respect @viewer welcome to give them your Community MVP vote. You get one vote per stream.',
   'Who’s been holding down chat this month? Type !elroyranks for chat points, !elroyranks regulars for days chatting, or !elroyranks trivia for trivia points.',
   'Got a music head in the room? Type !trivia music90s to start a round. Type !answer followed by your guess. First correct answer takes the points.',
   'Check !elroyweekly to earn a title. Type !elroyrecords for personal bests or !elroyhall to see the Hall of Fame.',
+  'What should I call you? Try !callme Ace or share a favorite with !elroyfavorite game Tekken. After five streams, pick an entrance with !entrance royal.',
   'Unlock double trivia points together! Check !elroygoal for progress or !elroyrival @viewer to see your shared game results.',
   'Anyone can open roulette. Type !roulette, then !rbet red 50 to put 50 play-money chips on red. Type !chips to see your stack.',
   'Feeling lucky? Type !pick3 to open a draw, then !p3bet straight 420 10 to play 420 in that exact order for 10 chips. For four digits, try !pick4 and !p4bet straight 1234 10.',

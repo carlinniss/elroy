@@ -4,11 +4,14 @@ import { isControlAuthorized } from '@/lib/control-auth';
 import { getElroySystemPrompt } from '@/lib/elroy-system-prompt';
 import { findBlockedLanguage, guardrailFallback } from '@/lib/output-guard';
 import { formatViewerBrief, getUserMemoryProfile } from '@/lib/user-memory';
+import { preferences, preferenceBrief } from '@/lib/crew-preferences';
 
-async function viewerContext(viewer: unknown): Promise<string> {
+async function viewerContext(viewer: unknown, viewerId: unknown): Promise<string> {
   if (typeof viewer !== 'string' || !viewer.trim()) return '';
   try {
-    return formatViewerBrief(await getUserMemoryProfile(viewer));
+    const [profile, prefs] = await Promise.all([getUserMemoryProfile(viewer),
+      preferences(typeof viewerId === 'string' ? viewerId : undefined)]);
+    return [formatViewerBrief(profile), preferenceBrief(prefs)].filter(Boolean).join('\n');
   } catch (error) {
     console.warn('Viewer memory lookup failed', error);
     return '';
@@ -21,12 +24,12 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { prompt, viewer } = await req.json();
+    const { prompt, viewer, viewerId } = await req.json();
     if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY && !process.env.OPENAI_API_KEY) {
       return Response.json({ error: 'GOOGLE_GENERATIVE_AI_API_KEY missing' }, { status: 500 });
     }
 
-    const brief = await viewerContext(viewer);
+    const brief = await viewerContext(viewer, viewerId);
     const fullPrompt = brief ? `${prompt || 'Say hello.'}\n\n${brief}` : (prompt || 'Say hello.');
     const system = getElroySystemPrompt();
 

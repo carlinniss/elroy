@@ -1,7 +1,10 @@
 import { isControlAuthorized } from '@/lib/control-auth';
-import { crewGoal, hallOfFame, recordActivity, recordBook, syncShow, weeklyProgress } from '@/lib/recognition';
+import { crewGoal, hallOfFame, nominate, recordActivity, recordBook, syncShow, visitsFor, weeklyProgress } from '@/lib/recognition';
+import { birthdayToday, setPreference } from '@/lib/crew-preferences';
+import { transcriptDate } from '@/lib/transcript';
+import { isOffensiveUsername } from '@/lib/offensive-username';
 import { rivalry } from '@/lib/rivalries';
-import { activeShowStart } from '@/lib/recognition';
+import { activeShowStart, takeOnce } from '@/lib/recognition';
 import { songWinner } from '@/lib/song-requests';
 
 export async function POST(request: Request) {
@@ -17,6 +20,19 @@ export async function POST(request: Request) {
   }
   const login = typeof body?.username === 'string' ? body.username.toLowerCase() : '';
   if (!/^[a-z0-9_]{1,25}$/.test(login)) return new Response(null, { status: 400 });
+  if (['birthday', 'callme', 'favorite', 'entrance', 'respect'].includes(body.action)) {
+    if (isOffensiveUsername(login) || typeof body.arg !== 'string' || body.arg.length > 100 ||
+        typeof body.userId !== 'string' || !/^\d{1,24}$/.test(body.userId)) return new Response(null, { status: 400 });
+    if (body.action === 'respect') return Response.json(await nominate(login, body.userId, body.arg));
+    const visits = body.action === 'entrance' ? await visitsFor(login) : 0;
+    const detail = await setPreference(body.userId, body.action, body.arg, visits);
+    if (body.action === 'birthday' && birthdayToday(body.arg) && await activeShowStart() &&
+        await takeOnce('birthday:' + transcriptDate().slice(0, 4) + ':' + body.userId, 34560000)) {
+      return Response.json({ detail, card: { username: login, title: 'Birthday crew', celebration: 'birthday',
+        detail: 'Happy birthday! Glad we get to celebrate with you!' } });
+    }
+    return Response.json({ detail });
+  }
   if (body.action === 'records') return Response.json({ detail: await recordBook(login, body.titles === true) });
   if (body.action === 'weekly') return Response.json({ detail: await weeklyProgress(login) });
   if (body.action === 'rival') return Response.json({ detail: await rivalry(login, String(body.arg ?? '')) });

@@ -40,6 +40,22 @@ export async function recordMatch(game: Match, round: string, scores: Map<string
   }
 }
 
+// Look up only pairs who checked in on this stream. No inference about friendships.
+export async function reunion(login: string, recent: string[]) {
+  const names = recent.filter(name => name !== login && !isOffensiveUsername(name)).slice(0, 12);
+  if (!names.length) return;
+  const fields = names.flatMap(name => {
+    const pair = [login, name].sort().join(':');
+    return ['trivia:a', 'trivia:b', 'casino:a', 'casino:b', 'casino:tie'].map(suffix => pair + ':' + suffix);
+  });
+  const results = hasRedisStorage() ? await redisCommand(['HMGET', prefix + 'results', ...fields]) : fields.map(f => local.get(f));
+  if (!Array.isArray(results)) return;
+  for (let i = 0; i < names.length; i++) {
+    const [a,b,c,d,t] = results.slice(i * 5, i * 5 + 5).map(n => Number(n ?? 0));
+    if (a + b || c + d + t) return { name: names[i], game: a + b ? 'trivia' : 'casino' };
+  }
+}
+
 export async function rivalry(login: string, target: string) {
   const rival = target.trim().replace(/^@/, '').toLowerCase();
   if (!/^[a-z0-9_]{1,25}$/.test(rival) || isOffensiveUsername(rival) || rival === login) {

@@ -4,8 +4,18 @@ import { transcriptDate } from '@/lib/transcript';
 import { getFollowInfo } from '@/lib/twitch-mod';
 import { getViewerScores } from '@/lib/viewer-ranks';
 import { attend, takeOnce } from '@/lib/recognition';
+import { birthdayToday, entrances, preferences } from '@/lib/crew-preferences';
+import { reunion } from '@/lib/rivalries';
 
-export type Spotlight = { username: string; detail: string; title?: string; quiet?: boolean };
+export type Spotlight = {
+  username: string; detail: string; title?: string; quiet?: boolean;
+  nickname?: string; loyalty?: number; tenure?: string; game?: string; titles?: string[];
+  signature?: string; celebration?: 'birthday' | 'anniversary';
+};
+
+export function loyaltyBadge(years: number) {
+  return [10, 7, 5, 3, 1].find(level => years >= level);
+}
 
 export async function viewerStats(username: string): Promise<Spotlight> {
   const [scores, follow] = await Promise.all([getViewerScores(username), getFollowInfo(username)]);
@@ -16,7 +26,7 @@ export async function viewerStats(username: string): Promise<Spotlight> {
     const days = scores.regulars + (scores.regulars === 1 ? ' day in chat' : ' days in chat');
     details.push('This month: ' + days + ' · Chat points ' + scores.chat + ' · Trivia points ' + scores.trivia);
   }
-  return { username, detail: details.join(' • ') };
+  return { username, detail: details.join(' • '), loyalty: age && loyaltyBadge(age.years) || undefined };
 }
 
 // Claim all three limits together so two OBS sources cannot congratulate the same viewer twice.
@@ -47,6 +57,51 @@ async function claimSpotlight(username: string, day: string, milestone: string) 
 let cacheDay = '';
 const followAges = new Map<string, Promise<FollowAge | null>>();
 const featured = new Map<string, Set<string>>();
+const arrivals = new Map<string, { show: number; at: number }>();
+
+async function welcomeCard(entry: NonNullable<Awaited<ReturnType<typeof attend>>>, age: FollowAge | null, userId?: string) {
+  const { username, show, visits, special } = entry;
+  const now = Date.now();
+  const recent: string[] = [];
+  for (const [name, visit] of arrivals) {
+    if (visit.show !== show || now - visit.at > 20 * 60_000) arrivals.delete(name);
+    else recent.push(name);
+  }
+  arrivals.set(username, { show, at: now });
+  const [prefs, pair] = await Promise.all([
+    preferences(userId),
+    special ? undefined : reunion(username, recent.reverse()).catch(() => undefined),
+  ]);
+  const card: Spotlight = {
+    username, title: entry.title, detail: entry.detail, nickname: prefs.nickname,
+    game: prefs.game ? 'Favorite · ' + prefs.game : entry.mostPlayed && 'Most played · ' + entry.mostPlayed,
+    titles: entry.titles.filter(title => title !== entry.title).slice(-2),
+    signature: visits >= 5 && prefs.entrance ? entrances[prefs.entrance] : undefined,
+    loyalty: age ? loyaltyBadge(age.years) : undefined, tenure: age?.tenure,
+  };
+  let key = entry.key ?? 'welcome:' + entry.detail;
+  if (!special && pair && await takeOnce('reunion:' + show + ':' + [username, pair.name].sort().join(':'), 604800)) {
+    card.title = 'Rematch?';
+    card.detail = 'You and @' + pair.name + ' both checked in! Ready for another ' +
+      (pair.game === 'trivia' ? 'trivia round? Type !trivia.' : 'game at the tables? Type !bj.');
+    key = 'reunion:' + pair.name;
+  } else if (!special) {
+    const memories = [
+      prefs.artist && 'Still spinning ' + prefs.artist + '? Good to have you back!',
+      prefs.game && 'How’s ' + prefs.game + ' treating you lately?',
+      entry.lastArtist && 'I remember your ' + entry.lastArtist + ' request. Glad you’re back!',
+      entry.praise,
+    ].filter((m): m is string => !!m);
+    // Rotate with regular visit cards so one memory doesn't become a catchphrase.
+    const memory = memories[(visits - 2) % (memories.length + 1)];
+    if (memory) {
+      card.detail = memory;
+      key = 'callback:' + memory;
+    }
+  }
+  if (prefs.nickname) card.detail = prefs.nickname + '! ' + card.detail;
+  return { card, key, birthday: birthdayToday(prefs.birthday) };
+}
 export async function automaticSpotlight(username: string, userId: string | undefined, scores: { chat: number; regulars: number }, firstTime = false, announce = true): Promise<Spotlight | null> {
   const day = transcriptDate();
   if (day !== cacheDay) {
@@ -58,34 +113,44 @@ export async function automaticSpotlight(username: string, userId: string | unde
     followAges.set(username, getFollowInfo(username, userId).then(follow => follow && followAge(follow.followed_at)));
   }
   const checked = followAges.get(username)!;
-  const entrance = await attend(username, firstTime, checked);
+  const entrance = await attend(username, firstTime, checked, announce);
   const age = await checked;
   const seen = featured.get(username) ?? new Set<string>();
   if (!announce || seen.size >= 2) return null;
+  const welcome = entrance && await welcomeCard(entrance, age, userId);
   const anniversary = age?.milestone;
-  let detail: string;
+  const card: Spotlight = welcome?.card ?? { username, detail: '' };
   let key: string;
-  if (anniversary && !seen.has('follow:' + anniversary)) {
-    detail = age.tenure + ' following the channel! Thanks for sticking with us.';
-    key = 'follow:' + anniversary;
+  const birthdayKey = 'birthday:' + day.slice(0, 4);
+  const anniversaryKey = 'follow:' + anniversary;
+  if (welcome?.birthday && !seen.has(birthdayKey) && await takeOnce(birthdayKey + ':' + userId, 34560000)) {
+    card.title = 'Birthday crew';
+    card.celebration = 'birthday';
+    card.detail = 'Happy birthday' + (card.nickname ? ', ' + card.nickname : '') + '! ' +
+      (anniversary ? age.tenure + ' following the channel, too! ' : '') + 'Glad we get to celebrate with you!';
+    if (anniversary) seen.add(anniversaryKey);
+    key = birthdayKey;
+  } else if (anniversary && !seen.has(anniversaryKey)) {
+    card.title = age.years && age.tenure === anniversary ? 'Happy follow anniversary!' : 'Follow milestone';
+    card.celebration = 'anniversary';
+    card.loyalty = loyaltyBadge(age.years);
+    card.detail = age.tenure + ' following the channel since ' + age.since + '! Thanks for sticking with us.';
+    key = anniversaryKey;
   } else if ([5, 10, 15, 20, 25, 30].includes(scores.regulars) && !seen.has(day.slice(0, 7) + ':days:' + scores.regulars)) {
-    detail = scores.regulars + ' days in chat this month! Thanks for showing up for the crew.';
+    card.detail = scores.regulars + ' days in chat this month! Thanks for showing up for the crew.';
     key = day.slice(0, 7) + ':days:' + scores.regulars;
   } else if ([100, 250, 500, 1000].includes(scores.chat)) {
-    detail = scores.chat + ' chat points this month! Appreciate you keeping the conversation going.';
+    card.detail = scores.chat + ' chat points this month! Appreciate you keeping the conversation going.';
     key = day.slice(0, 7) + ':chat:' + scores.chat;
-  } else if (entrance) {
-    detail = entrance.detail;
-    key = entrance.key ?? 'welcome:' + detail;
+  } else if (welcome) {
+    key = welcome.key;
   } else {
     return null;
   }
-  const card = { username, detail, title: entrance?.title };
-  if (!await claimSpotlight(username, day, key)) {
-    if (entrance && await takeOnce('quiet-card', 120)) return { ...card, quiet: true };
-    return null;
-  }
+  if (seen.has(key)) return null;
+  const quiet = !await claimSpotlight(username, day, key);
+  if (quiet && (!welcome || (!card.celebration && !await takeOnce('quiet-card', 120)))) return null;
   seen.add(key);
   featured.set(username, seen);
-  return card;
+  return quiet ? { ...card, quiet: true } : card;
 }

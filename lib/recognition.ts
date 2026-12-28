@@ -4,6 +4,7 @@ import { isOffensiveUsername } from '@/lib/offensive-username';
 import { getBroadcasterLogin } from '@/lib/twitch';
 import { recordMatch } from '@/lib/rivalries';
 import type { FollowAge } from '@/lib/follow-tenure';
+import { safeLabel } from '@/lib/crew-preferences';
 
 const prefix = 'elroy:recognition:';
 const showKey = prefix + 'show';
@@ -14,7 +15,7 @@ const claims = new Map<string, number>();
 type Show = { start: number; previous: number; seen: number; ended?: boolean };
 type Totals = Partial<Record<'visits' | 'early' | 'first' | 'late' | 'songs' | 'music' | 'wins' | 'answers' | 'correct'
   | 'bigWin' | 'comeback' | 'gap' | 'recovered' | 'casino' | 'closers' | 'gifts' | 'raids' | 'chat'
-  | 'viewer' | 'lastChat' | 'longest' | 'og', number>>;
+  | 'viewer' | 'lastChat' | 'longest' | 'og' | 'respect', number>>;
 type Profile = {
   all: Totals; month: string; monthly: Totals; show: number; session: Totals;
   previousVisit?: Totals;
@@ -22,14 +23,19 @@ type Profile = {
   badges?: string[];
   firstChat?: number; lastVisit?: number; streak?: number;
   giftPair?: { at: number; unmatched: number };
+  lastArtist?: string;
+  lastPraise?: Praise;
+  pendingArrival?: { firstTime: boolean; first: boolean; last?: number };
 };
 export type Activity =
-  | { type: 'chat'; firstTime: boolean; first: boolean; follow: FollowAge | null }
+  | { type: 'chat'; firstTime: boolean; first: boolean; follow: FollowAge | null; announce: boolean }
+  | { type: 'respect'; reason: Praise }
+  | { type: 'songs'; artist?: string }
   | { type: 'casino'; profit: number }
   | { type: 'win'; music: boolean; closer: boolean }
   | { type: 'answer'; correct: boolean }
   | { type: 'gift'; count: number; source: 'irc' | 'webhook' }
-  | { type: 'songs' | 'raids' | 'late' | 'viewer' };
+  | { type: 'raids' | 'late' | 'viewer' };
 
 export type Award = { username: string; title: string; detail: string };
 
@@ -94,7 +100,13 @@ export async function weeklyProgress(login: string) {
   return challenge.task + ' • ' + result + ' • New challenge Monday.';
 }
 
-export type CrewGoal = { points: number; unlocked: boolean; detail: string };
+function communityLeaders(participants: Array<[string, Totals]>) {
+  const highest = participants.reduce((best, [, s]) => Math.max(best, s.respect ?? 0), 0);
+  const names = participants.filter(([name, s]) => highest && s.respect === highest && validViewer(name)).map(([name]) => name).sort();
+  return { highest, names };
+}
+
+export type CrewGoal = { points: number; unlocked: boolean; detail: string; mvpLead?: string };
 export async function crewGoal(): Promise<CrewGoal> {
   const show = await currentShow();
   if (!show || show.ended || Date.now() - show.seen >= 120_000) {
@@ -109,7 +121,11 @@ export async function crewGoal(): Promise<CrewGoal> {
   const unlocked = points >= 12;
   const detail = unlocked ? 'Double trivia points unlocked for the rest of this stream! Type !trivia to play.'
     : points + '/12 for double trivia points! Earn 1 for joining chat, each !answer round, song played or casino round. Max 4 per viewer.';
-  return { points, unlocked, detail };
+  const { names, highest } = communityLeaders(participants);
+  const mvpLead = names.length ? 'MVP ' + (names.length > 1 ? 'tie' : 'leader') + ' · ' +
+    names.slice(0, 3).map(n => '@' + n).join(', ') + (names.length > 3 ? ' +' + (names.length - 3) : '') +
+    ' · ' + highest + (highest === 1 ? ' vote' : ' votes') : undefined;
+  return { points, unlocked, detail, mvpLead };
 }
 
 function add(stats: Totals, key: keyof Totals, amount = 1) {
@@ -175,7 +191,7 @@ if ARGV[5] ~= '' then
   redis.call('HSET', KEYS[3], ARGV[1], ARGV[5])
   redis.call('EXPIRE', KEYS[3], 604800)
 end
-if ARGV[6] ~= '' then redis.call('SET', KEYS[4], '1', 'EX', 172800) end
+if ARGV[6] ~= '' then redis.call('SET', KEYS[4], '1', 'EX', ARGV[7]) end
 return 1`;
 
 function validViewer(login: string) {
@@ -183,10 +199,39 @@ function validViewer(login: string) {
     && login !== process.env.TWITCH_BOT_USERNAME?.toLowerCase() && login !== 'ananonymousgifter' && !isOffensiveUsername(login);
 }
 
+const praise = {
+  welcome: 'Thanks for making newcomers feel at home!',
+  help: 'The crew noticed you helping out. Appreciate you!',
+  fun: 'Thanks for keeping the room laughing!',
+  crew: 'The crew appreciates you!',
+};
+type Praise = keyof typeof praise;
+
+export async function visitsFor(login: string): Promise<number> {
+  return (await profileFor(login))?.all.visits ?? 0;
+}
+
+export async function nominate(login: string, userId: string, input: string): Promise<{ detail?: string; card?: Award }> {
+  const show = await currentShow();
+  if (!show || show.ended || Date.now() - show.seen >= 60000) return { detail: 'Community MVP voting opens when the channel is live.' };
+  if (!/^\d{1,24}$/.test(userId)) return {};
+  const match = input.trim().toLowerCase().match(/^@?([a-z0-9_]{1,25})(?:\s+(help|fun|welcome))?$/);
+  const target = match?.[1];
+  if (!target || login === target || !validViewer(target)) return { detail: 'Try !respect @viewer for someone else in chat. Add help, fun or welcome if you like.' };
+  const recipient = await profileFor(target);
+  if (!recipient || recipient.show !== show.start || !recipient.session.visits) return { detail: 'Pick someone who has chatted this stream.' };
+  const reason = (match?.[2] ?? 'crew') as Praise;
+  const saved = await update(target, { type: 'respect', reason }, userId, show, Date.now());
+  if (!saved) return { detail: 'You’ve already voted for this stream’s community MVP.' };
+  return { card: { username: target, title: 'Community MVP nominee', detail: '@' + login + ' gave you respect! ' + praise[reason] } };
+}
+
 async function update(login: string, event: Activity, id: string, show: Show | null, now: number) {
   const month = monthOf(now);
   const challenge = challengeAt(now);
-  const dedupe = id ? prefix + 'event:' + login + ':' + event.type + ':' + id : '';
+  // The nomination and voter lock commit together, even if simultaneous votes name different people.
+  const dedupe = event.type === 'respect' ? prefix + 'nomination:' + show?.start + ':' + id
+    : id ? prefix + 'event:' + login + ':' + event.type + ':' + id : '';
   for (let attempt = 0; attempt < 8; attempt++) {
     const raw = await read(profiles, login);
     const p: Profile = raw ? JSON.parse(raw) : { all: {}, month, monthly: {}, show: 0, session: {} };
@@ -195,6 +240,7 @@ async function update(login: string, event: Activity, id: string, show: Show | n
       if (p.session.visits) p.previousVisit = p.session;
       p.show = show.start;
       p.session = {};
+      delete p.pendingArrival;
     }
     const totals = show ? [p.all, p.monthly, p.session] : [p.all, p.monthly];
     if (show) {
@@ -214,6 +260,11 @@ async function update(login: string, event: Activity, id: string, show: Show | n
         if (now - show.start <= 600_000) add(stats, 'early');
       }
     }
+    if (arrival) p.pendingArrival = { first: event.first, firstTime: event.firstTime, last: previousChat };
+    const welcome = event.type === 'chat' && event.announce ? p.pendingArrival : undefined;
+    if (welcome) delete p.pendingArrival;
+    if (event.type === 'songs' && event.artist && safeLabel(event.artist)) p.lastArtist = event.artist;
+    if (event.type === 'respect') p.lastPraise = event.reason;
     const gifts = unpairedGifts(p, event, now);
     for (const stats of totals) apply(stats, event, now, gifts);
     if (show && (p.weekly?.totals[challenge.key] ?? 0) >= challenge.target && !p.badges?.includes(challenge.title)) {
@@ -223,7 +274,7 @@ async function update(login: string, event: Activity, id: string, show: Show | n
     const session = show ? JSON.stringify([login, p.session]) : '';
     if (hasRedisStorage()) {
       const result = Number(await redisCommand(['EVAL', commit, 4, profiles, monthlyKey(month), sessionKey(p.show), dedupe,
-        login, raw, JSON.stringify(p), monthly, session, dedupe]));
+        login, raw, JSON.stringify(p), monthly, session, dedupe, event.type === 'respect' ? 604800 : 172800]));
       if (result === -1) return;
       if (!result) continue;
     } else {
@@ -234,8 +285,7 @@ async function update(login: string, event: Activity, id: string, show: Show | n
       memory.set(monthlyKey(month) + '/' + login, monthly);
       if (show) memory.set(sessionKey(p.show) + '/' + login, session);
     }
-    if (arrival) return entrance(login, p, event, now, previousChat);
-    return;
+    return { entrance: welcome && event.type === 'chat' ? entrance(login, p, { ...event, ...welcome }, now, welcome.last) : undefined };
   }
   throw new Error('Recognition update busy');
 }
@@ -364,19 +414,30 @@ function entrance(username: string, p: Profile, event: Extract<Activity, { type:
   const chatAnniversary = years > 0 && today.slice(5) === firstDay.slice(5);
   const visitMilestone = [5, 10, 25, 50, 75].includes(visits) || visits % 100 === 0;
   const hasRecap = lastTime && visits % 2 === 0;
-  if (event.follow?.years && (visits === 1 || (title?.key === 'og' && !chatAnniversary && !visitMilestone && !hasRecap))) {
-    const opener = event.firstTime ? 'First time in chat! ' : '';
-    return { username, title: 'Channel OG', key: 'welcome:og',
-      detail: opener + 'You’ve been following for ' + event.follow.tenure + '! Thanks for sticking with us.' };
+  const titlesForCard = [...titles.map(t => t.title), ...(p.badges ?? [])];
+  const games = [['Trivia', p.all.answers ?? 0], ['Casino', p.all.casino ?? 0]] as const;
+  const played = games.filter(([, count]) => count > 0).sort((a,b) => b[1] - a[1]);
+  const daysAway = last ? Math.floor((Date.parse(today) - Date.parse(transcriptDate(new Date(last)))) / 86400000) : 0;
+  const extra = { show: p.show, visits, titles: titlesForCard, mostPlayed: played[0]?.[0], lastArtist: p.lastArtist,
+    special: event.firstTime || visits === 1 || daysAway >= 14 || chatAnniversary || visitMilestone,
+    praise: p.lastPraise && praise[p.lastPraise] };
+  if (!event.firstTime && daysAway >= 14) {
+    return { ...extra, username, title: event.follow?.years ? 'Return of the OG' : 'Welcome back', key: 'welcome:return',
+      detail: 'Good to see you again! It’s been ' + daysAway + ' days since we caught you in chat.' };
   }
-  if (event.firstTime) detail = 'First time in chat! Welcome to the crew.';
+  if (event.follow?.years && (visits === 1 || (title?.key === 'og' && !chatAnniversary && !visitMilestone && !hasRecap))) {
+    const opener = event.firstTime ? 'First time in chat! Try !trivia to start a round. ' : '';
+    return { ...extra, username, title: 'Channel OG', key: 'welcome:og',
+      detail: opener + 'You’ve been following for ' + event.follow.tenure + ', since ' + event.follow.since.slice(0, 4) + '! Thanks for sticking with us.' };
+  }
+  if (event.firstTime) detail = 'First time in chat! Welcome to the crew. Type !trivia to start a round.';
   else if (chatAnniversary) detail = years + (years === 1 ? ' year' : ' years') + ' since your first recorded chat!';
-  else if (last && now - last >= 14 * 86_400_000) detail = 'Welcome back! Good to see you in chat again.';
-  else if (visitMilestone) detail = 'That makes ' + visits + ' streams together!';
+  else if (visitMilestone) detail = 'That makes ' + visits + ' streams together!' + (visits === 5 ? ' Pick your entrance with !entrance vinyl, arcade or royal.' : '');
   else if (hasRecap) detail = 'Welcome back! ' + lastTime;
   else if (event.first) detail = 'First one in chat this stream!';
   else if (facts.length) detail = 'Welcome back! ' + facts[(visits - 1) % facts.length] + '.';
-  if (detail) return { username, title: p.badges?.length && visits % 2 === 0 ? p.badges.at(-1)! : title?.title ?? 'Welcome', detail };
+  return { ...extra, username, title: p.badges?.length && visits % 2 === 0 ? p.badges.at(-1)! : title?.title ?? 'Welcome',
+    key: undefined, detail: detail || 'Glad you’re here! Type !trivia to start a round.' };
 }
 
 export async function goldenEligible(login: string, show: number) {
@@ -405,6 +466,7 @@ export async function recordBook(login: string, titlesOnly = false) {
     'trivia wins ' + (stats.wins ?? 0) + ' (90s music ' + (stats.music ?? 0) + ')',
     stats.answers ? '!answer ' + (stats.correct ?? 0) + '/' + stats.answers + ' correct (' + Math.round(100 * (stats.correct ?? 0) / stats.answers) + '%)' : '',
     'bounties closed ' + (stats.closers ?? 0),
+    stats.respect ? 'respect received ' + stats.respect : '',
     'best win ' + (stats.bigWin ?? 0) + ' · comeback ' + (stats.comeback ?? 0),
     'gifted subs ' + (stats.gifts ?? 0) + ' · raids ' + (stats.raids ?? 0),
     stats.viewer ? 'Viewer of the Stream ×' + stats.viewer : '',
@@ -451,7 +513,11 @@ async function finish(show: Show) {
   if (stats.songs) activities.push('music');
   if (stats.casino) activities.push('games');
   if (stats.raids || stats.gifts) activities.push('support');
-  return { username, title: 'Viewer of the Stream', detail: 'Thanks for showing up for ' + activities.join(' + ') + '!' };
+  const { names, highest } = communityLeaders(participants);
+  const mvp = highest && names.length ? { username: names[0], title: names.length > 1 ? 'Community MVPs' : 'Community MVP',
+    detail: (names.length > 1 ? 'Tied with ' + names.slice(1, 4).map(n => '@' + n).join(', ') + (names.length > 4 ? ' and ' + (names.length - 4) + ' more' : '') + '! ' : '') +
+      highest + (highest === 1 ? ' nomination' : ' nominations') + ' from the crew. Thanks for making this stream special!' } : undefined;
+  return { winner: { username, title: 'Viewer of the Stream', detail: 'Thanks for showing up for ' + activities.join(' + ') + '!' }, mvp };
 }
 
 export async function syncShow(live: boolean, startedAt: number, announce: boolean) {
@@ -465,7 +531,7 @@ export async function syncShow(live: boolean, startedAt: number, announce: boole
   const winner = old && !old.ended && (!live || !same) ? await finish(old) : undefined;
   if (hasRedisStorage()) await redisCommand(['SET', showKey, JSON.stringify(show)]);
   else memory.set(showKey, JSON.stringify(show));
-  if (!live && winner && announce && await takeOnce('winner:' + show.start, 604800)) return { winner };
+  if (!live && winner && announce && await takeOnce('winner:' + show.start, 604800)) return winner;
   if (live && announce && now - show.start >= 60_000 && await takeOnce('awards:' + monthOf(now), 3_456_000)) {
     const awards = await monthlyAwards(now);
     if (awards.length) return { awards };
@@ -473,9 +539,10 @@ export async function syncShow(live: boolean, startedAt: number, announce: boole
   return {};
 }
 
-export async function attend(username: string, firstTime: boolean, follow: FollowAge | null | Promise<FollowAge | null> = null) {
+export async function attend(username: string, firstTime: boolean, follow: FollowAge | null | Promise<FollowAge | null> = null, announce = true) {
   const show = await currentShow();
   if (!show || show.ended || Date.now() - show.seen >= 120_000 || !validViewer(username)) return;
   const first = await takeOnce('first:' + show.start, 604800);
-  return update(username, { type: 'chat', firstTime, first, follow: await follow }, '', show, Date.now());
+  const saved = await update(username, { type: 'chat', firstTime, first, follow: await follow, announce }, '', show, Date.now());
+  return saved?.entrance;
 }

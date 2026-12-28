@@ -1040,7 +1040,7 @@ async function tickSongRequests(
   }
   if (next.vote && next.vote.requestId !== next.playing?.id) delete next.vote;
   if (next.playing && isSameTrack(next.playing, now.track) && !next.playing.credited) {
-    await recordActivity(next.playing.requestedBy, { type: 'songs' }, next.playing.id);
+    await recordActivity(next.playing.requestedBy, { type: 'songs', artist: next.playing.artists.split(', ')[0] }, next.playing.id);
     next.playing.credited = true;
   }
   const messages = [...(state.outbox?.messages ?? []), ...plan.messages];
