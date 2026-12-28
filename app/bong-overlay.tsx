@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } fr
 import type { ViewerRanks } from '@/lib/viewer-ranks';
 import { emoteUses } from '@/lib/emote-tags';
 import type { emoteBoard } from '@/lib/emote-counts';
+import { boardLine, closingAwards, screenEcho, spotlightLine, type BoardHistory, type RankCard } from '@/lib/overlay-echo';
 import type { Spotlight } from '@/lib/viewer-spotlight';
 import { allowOptionalPost, CHAT_INTERVAL_MS, groupGameLines, type ChatPacing } from '@/lib/chat-pacing';
 import { useSearchParams } from 'next/navigation';
@@ -59,7 +60,6 @@ const requestLabels = {
 };
 type SongExtras = { playlistNext?: boolean; repeatPending?: boolean; grace?: boolean; theme?: string; dedication?: string; preview?: string[]; spotifyNext?: string };
 type TrackCard = SongExtras & { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels; votes?: VoteCount; protectedTrack?: boolean };
-type RankCard = { title: string; rows: ViewerRanks['chat']; goal?: string; mvpLead?: string; emotes?: Awaited<ReturnType<typeof emoteBoard>> };
 const rankingBots = new Set(['wizebot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot']);
 
 const BOT_SESSION_HEARTBEAT_MS = 8_000;
@@ -146,6 +146,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, [spotlight, widgetTrivia]);
   const [widgetTables, setWidgetTables] = useState({ blackjack: false, roulette: false, pick3: false, pick4: false });
   const [rankCard, setRankCard] = useState<RankCard | null>(null);
+  const boardHistory = useRef<BoardHistory>({});
+  const boardLoadingAt = useRef(0);
   const lastRankCredit = useRef(new Map<string, number>());
   const lastCommunityCommand = useRef(0);
   const lastPreferenceReply = useRef(0);
@@ -648,6 +650,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     let rotation = 0;
     let hide: ReturnType<typeof setTimeout>;
     const show = async () => {
+      boardLoadingAt.current = Date.now();
       try {
         const ranks = await readRanks();
         if (stopped) return;
@@ -667,23 +670,31 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         } else return;
         hide = setTimeout(() => setRankCard(null), 12_000);
       } catch { /* Retry on the next rotation. */ }
+      finally { if (!stopped) boardLoadingAt.current = 0; }
     };
     void show();
     const timer = setInterval(show, 60_000);
-    return () => { stopped = true; clearInterval(timer); clearTimeout(hide); setRankCard(null); };
+    return () => { stopped = true; boardLoadingAt.current = 0; clearInterval(timer); clearTimeout(hide); setRankCard(null); };
   }, [isActive, showWidgets, searchParams, readRanks, readEmotes, recognition]);
 
   const celebrateViewer = (card: Spotlight, automatic = false) => {
     if (isFullyMuted()) return;
-    // Keep a bounded visual queue. Delayed cards never generate delayed chat.
+    // Queue only the visual. The visible card gets a chance to echo once shown.
     if (automatic) {
+      if (!showWidgets || searchParams.get('ranks') === 'off') {
+        if (!card.quiet && optionalPost(1)) void sayChat(spotlightLine(card));
+        return;
+      }
       setSpotlightQueue(previous => {
         if (previous.some(item => item.username === card.username && item.detail === card.detail)) return previous;
         if (card.celebration) return [card, ...previous].slice(0, 16);
         return previous.length >= 4 ? previous : [...previous, card];
       });
-    } else setSpotlight(card);
-    if (!card.quiet && (!automatic || optionalPost(1))) void sayChat('🎉 Big love to @' + card.username + '! ' + card.detail);
+    } else {
+      // A moderator explicitly requested this spotlight. Answer once, immediately.
+      setSpotlight({ ...card, quiet: true });
+      if (!card.quiet) void sayChat(spotlightLine(card));
+    }
   };
 
   const preferenceCommand = async (action: string, username: string, userId: string, arg: string) => {
@@ -696,12 +707,13 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       if (!result || isFullyMuted()) return;
       if (result.card && streamLiveRef.current && (result.card.celebration || Date.now() - lastNominationCard.current >= 60_000)) {
         if (!result.card.celebration) lastNominationCard.current = Date.now();
-        celebrateViewer({ ...result.card, quiet: true }, true);
+        celebrateViewer({ ...result.card, quiet: !!result.card.celebration }, true);
       }
       // Process changes even during a burst, but don't produce a burst of confirmations.
       if (!result.detail || Date.now() - lastPreferenceReply.current < 15_000) return;
       lastPreferenceReply.current = Date.now();
-      void sayChat('@' + username + ' ' + result.detail);
+      const greeting = result.card?.celebration === 'birthday' ? 'Happy birthday! ' : '';
+      void sayChat('@' + username + ' ' + greeting + result.detail);
     } catch { /* Don't fill chat with storage errors. */ }
   };
 
@@ -736,7 +748,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       const key = arg.toLowerCase() || 'chat';
       if (key !== 'chat' && key !== 'regulars' && key !== 'trivia') return void sayChat('Try !elroyranks chat, !elroyranks regulars, or !elroyranks trivia.');
       const rows = (await readRanks())[key];
-      void sayChat(rankLabels[key] + ' all time · ' + (rows.map((row, i) => (i + 1) + '. ' + row.username + ' (' + row.score + ')').join(' · ') || 'No scores yet.'));
+      void sayChat(boardLine({ title: rankLabels[key], rows }) || 'No scores yet.');
     } catch { void sayChat('Could not load that board right now. Try again in a minute.'); lastCommunityCommand.current = Date.now() + 55_000; }
   };
 
@@ -879,6 +891,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         lastInviteAt: lastInviteAt.current,
         lastHelpAt: lastCommandHelpAtRef.current,
         pacing: pacing.current,
+        boardHistory: boardHistory.current,
         savedAt: Date.now(),
         messages: sessionChatRef.current,
       }));
@@ -911,6 +924,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         lastInviteAt?: number;
         lastHelpAt?: number;
         pacing?: ChatPacing;
+        boardHistory?: BoardHistory;
         savedAt?: number;
         messages?: Array<{ user: string; text: string; at: number }>;
       };
@@ -935,12 +949,36 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         lastInviteAt.current = parsed.lastInviteAt ?? 0;
         lastCommandHelpAtRef.current = parsed.lastHelpAt ?? Date.now();
         if (parsed.pacing) pacing.current = parsed.pacing;
+        boardHistory.current = parsed.boardHistory ?? {};
         sessionChatRef.current = parsed.messages.slice(0, SESSION_CHAT_MAX);
       }
     } catch (e) {
       console.warn('Session restore failed', e);
     }
   }, []);
+
+  useEffect(() => {
+    if (!isActive || !showWidgets || searchParams.get('ranks') === 'off' || widgetTrivia || (!spotlight && !rankCard)) return;
+    // Match the visible widget's priority. Never queue chat for a card that has gone away.
+    const tryEcho = () => {
+      if (!isActiveRef.current || !streamLiveRef.current || !streamStartedAtRef.current) return false;
+      const now = Date.now();
+      const echo = screenEcho(spotlight, rankCard, boardHistory.current, now);
+      if (!echo || isEchoOfElroyOutbound(echo.line)) return false;
+      if (!optionalPost(1)) return false;
+      if (echo.key) boardHistory.current[echo.key] = { at: now, line: echo.line };
+      persistStreamSession();
+      void sayChat(echo.line);
+      return true;
+    };
+    if (tryEcho()) return;
+    // The four-minute gap may expire a few seconds into this 12-second card.
+    const remaining = pacing.current.lastOptional + CHAT_INTERVAL_MS - Date.now();
+    if (remaining > 0 && remaining < 12_000) {
+      const timeout = setTimeout(tryEcho, remaining + 10);
+      return () => clearTimeout(timeout);
+    }
+  }, [isActive, showWidgets, searchParams, spotlight, rankCard, widgetTrivia, optionalPost, isEchoOfElroyOutbound, persistStreamSession, sayChat]);
 
   const canSafelyReloadForDeploy = useCallback(() => {
     // Never swap code under a live show — a bad deploy mid-stream takes Elroy down on air.
@@ -1654,6 +1692,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       commandHelpIndexRef.current = 0;
       lastInviteAt.current = 0;
       pacing.current = { lastOptional: 0, lastViewer: 0, messages: 0 };
+      boardHistory.current = {};
       activeTriviaRef.current = null;
       recentTriviaHistoryRef.current = [];
       void queueBongLogic(buildStreamGreetingPrompt(viewerCount, randomCannabisFact()));
@@ -1663,15 +1702,17 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
   const onStreamEnded = useCallback((winner?: Spotlight, song?: Spotlight, mvp?: Spotlight) => {
     const summaryPrompt = buildStreamSummaryPrompt();
-    if (winner) setSpotlight(winner);
-    setSpotlightQueue([mvp, song].filter((card): card is Spotlight => !!card));
+    const awards = [winner, mvp, song].filter((card): card is Spotlight => !!card).map(card => ({ ...card, quiet: true }));
+    setSpotlight(awards[0] ?? null);
+    setSpotlightQueue(awards.slice(1));
     setWidgetTrack(null);
     ballotRef.current = null;
     setWidgetTrivia(null);
     activeTriviaRef.current = null;
     responseQueueRef.current = responseQueueRef.current
       .then(async () => {
-        if (winner) await sayChat('🏆 Viewer of the Stream: @' + winner.username + '! ' + winner.detail);
+        const results = closingAwards(awards);
+        if (results) await sayChat(results);
         else await processBongLogic(buildStreamGoodbyePrompt());
       })
       .then(() => processBongLogic(summaryPrompt))
@@ -1693,8 +1734,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     if (awards?.awards?.length && !isFullyMuted()) {
       const highlights = awards.awards.slice(0, 3).map(card => ({ ...card, title: 'All-time leader · ' + card.title }));
       setSpotlightQueue(prev => [...prev, ...highlights]);
-      const winners = awards.awards.slice(0, 3).map(card => card.title + ' @' + card.username);
-      if (optionalPost()) void sayChat('🏆 All-time leaders! ' + winners.join(' · ') + '. Congrats to the whole crew! Check your titles with !elroyrecords titles.');
+      if (!showWidgets || searchParams.get('ranks') === 'off') {
+        const winners = awards.awards.slice(0, 3).map(card => card.title + ' @' + card.username);
+        if (optionalPost()) void sayChat('🏆 All-time leaders! ' + winners.join(' · ') + '. Check your titles with !elroyrecords titles.');
+      }
     }
     streamLiveRef.current = isLive;
     const metaBits = [
@@ -1717,7 +1760,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       // Keep the session's savedAt fresh during quiet stretches so a reload mid-stream still resumes.
       persistStreamSession();
     }
-  }, [fetchStreamStatus, onStreamEnded, onStreamStarted, persistStreamSession, recognition, clearStreamSession, sayChat, optionalPost]);
+  }, [fetchStreamStatus, onStreamEnded, onStreamStarted, persistStreamSession, recognition, clearStreamSession, sayChat, optionalPost, showWidgets, searchParams]);
 
   const expireTriviaIfNeeded = useCallback(() => {
     const active = activeTriviaRef.current;
@@ -2363,6 +2406,9 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     const now = Date.now();
     const start = streamStartedAtRef.current;
     if (!start || now - start < CHAT_INTERVAL_MS) return;
+    // Let the panel that is loading on the same tick go first. A stalled
+    // request cannot hold up chat indefinitely.
+    if (now - boardLoadingAt.current < 4000 && !Object.values(boardHistory.current).some(h => now - h.at < 2 * CHAT_INTERVAL_MS)) return;
     // A reminder takes the same slot as a comment. Keep prompts for busier chat.
     const busy = pacing.current.messages >= 3;
     const helpDue = busy && now - lastCommandHelpAtRef.current >= COMMAND_HELP_INTERVAL_MS;
