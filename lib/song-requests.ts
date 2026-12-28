@@ -65,6 +65,7 @@ export type SongRequestState = Lineup & SongScores & {
   syncHold?: boolean;
   repeatRetry?: { device: string; at: number };
   standbyRetryAt?: number;
+  endingRequest?: { requestId: string; deviceId: string; show: number; due: number };
   vote?: SongVote;
   enabled: boolean;
   held?: boolean;
@@ -512,7 +513,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
     }
     if (!show) parts.push('offline pause');
     else if (paused) parts.push('handoffs paused');
-    else if (snapshot && atStandby(snapshot, state.standbyId) && (!state.pinnedDevice || snapshot.deviceId === state.pinnedDevice)) parts.push('standby · waiting for a request');
+    else if (snapshot && standbyTrack(state, snapshot, show) && (!state.pinnedDevice || snapshot.deviceId === state.pinnedDevice)) parts.push('standby · waiting for a request');
     else if (!ready) parts.push(state.pinnedDevice ? 'waiting for pinned device' : 'waiting for Spotify');
     else if (snapshot?.repeatState !== 'off') parts.push('waiting for repeat off');
     else if (playlistTurn(state, snapshot, line)) parts.push('playlist turn next');
@@ -566,9 +567,10 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
           return { ok: false, messages: ['That track is already in the request line.'] };
         }
         state.standbyId = id;
-        message = 'Standby recovery on. Only the selected track paused at 0:00 can start a waiting request.';
+        message = 'Standby recovery on for the selected track or a finished request reset to 0:00.';
       }
       delete state.standbyRetryAt;
+      delete state.endingRequest;
     } else if (req.action === 'protect') {
       const snapshot = await fetchSpotifyNowPlaying(true);
       if (!snapshot.playing || !snapshot.track?.id || !snapshot.deviceId || (state.pinnedDevice && state.pinnedDevice !== snapshot.deviceId)) {
@@ -902,19 +904,29 @@ export function advanceSongRequests(snapshot?: SpotifyNowPlayingSnapshot, opts: 
   return withQueue(() => tickSongRequests(snapshot, opts));
 }
 
+function standbyTrack(state: SongRequestState, now: SpotifyNowPlayingSnapshot, show: number | null) {
+  if (!state.standbyId || !show) return;
+  if (atStandby(now, state.standbyId)) return state.standbyId;
+  const ending = state.endingRequest;
+  if (ending && ending.show === show && ending.deviceId === now.deviceId && ending.requestId === state.playing?.id &&
+      Date.now() >= ending.due && atStandby(now, state.playing.trackId)) return state.playing.trackId;
+}
+
 async function recoverStandby(state: SongRequestState, now: SpotifyNowPlayingSnapshot, show: number) {
+  const id = standbyTrack(state, now, show);
   const candidate = state.queue[0];
-  if (!state.enabled || state.held || !state.standbyId || !now.deviceId || !atStandby(now, state.standbyId) ||
+  if (!state.enabled || state.held || !id || !now.deviceId ||
       state.pushed || !candidate || !readyToSend(state, candidate) || (state.pushRetryAt ?? 0) > Date.now() ||
       (state.standbyRetryAt ?? 0) > Date.now()) return;
   // Persist a delay before the write so a timeout or app restart cannot cause a rapid replay.
   state.standbyRetryAt = Date.now() + 60000;
   await saveState(state);
-  const res = await startFromStandby(show, now, state.standbyId, candidate.uri);
+  const res = await startFromStandby(show, now, id, candidate.uri);
   if (res?.ok) {
     state.queue.shift();
     state.pushed = { ...candidate, pushedAt: Date.now(), introduced: true, queuedByElroy: { show, deviceId: now.deviceId } };
     state.playing = null;
+    delete state.endingRequest;
     delete state.vote;
     delete state.missingSince;
     delete state.syncHold;
@@ -944,6 +956,11 @@ async function tickSongRequests(
   const now = snapshot ?? await fetchSpotifyNowPlaying();
   if (!now.connected || !now.deviceId || !now.track || (state.pinnedDevice && state.pinnedDevice !== now.deviceId)) return idle;
   if (!now.playing) {
+    if (state.endingRequest && (now.track.progressMs !== 0 || now.track.id !== state.playing?.trackId ||
+        now.deviceId !== state.endingRequest.deviceId || now.hasContext !== false)) {
+      delete state.endingRequest;
+      await saveState(state);
+    }
     await recoverStandby(state, now, show);
     return idle;
   }
@@ -956,6 +973,7 @@ async function tickSongRequests(
     delete state.missingSince;
     delete state.syncHold;
     state.playing = null;
+    delete state.endingRequest;
   }
   const changedSong = notePlay(state, now.track, show);
   if (state.protectedTrack && now.deviceId === state.protectedTrack.deviceId && now.track.id !== state.protectedTrack.id) {
@@ -989,6 +1007,16 @@ async function tickSongRequests(
     ? await spotifyLine(now) : undefined;
   const plan = planSongRequestTick(state, now, Date.now(), rotationLine);
   const next = plan.state;
+  // Only arm automatic recovery after observing the final seconds of a standalone request.
+  // Pausing in the middle, switching songs or changing devices must not look like a natural end.
+  const remaining = now.track.durationMs - (now.track.progressMs ?? 0);
+  if (next.standbyId && next.enabled && !next.held && next.playing?.trackId === now.track.id &&
+      now.hasContext === false && now.track.progressMs != null && now.track.progressMs > 0 &&
+      remaining >= 0 && remaining <= 20000) {
+    next.endingRequest = { requestId: next.playing.id, deviceId: now.deviceId, show, due: Date.now() + remaining };
+  } else {
+    delete next.endingRequest;
+  }
   if (next.playing?.queuedByElroy && (next.playing.trackId !== now.track.id || next.playing.queuedByElroy.deviceId !== now.deviceId)) {
     delete next.playing.queuedByElroy;
   }

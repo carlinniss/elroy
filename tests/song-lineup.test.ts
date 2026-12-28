@@ -254,6 +254,31 @@ describe('host-approved standby recovery', () => {
     await advanceSongRequests(current);
     expect(startCalls()).toHaveLength(0);
   });
+  it.each(['finished', 'paused', 'not observed', 'different source'])('distinguishes a zero reset after a request from a manual pause (%s)', async mode => {
+    await configure();
+    await request();
+    await advanceSongRequests(current);
+    queue = [];
+    current = { ...playing('one', mode === 'not observed' ? 60000 : 173000, 'Artist'), hasContext: false };
+    await advanceSongRequests(current);
+    current.playing = false;
+    current.track.isPlaying = false;
+    Object.assign(current, { pausedOnComputer: true });
+    if (mode === 'paused') await advanceSongRequests(current);
+    current.track.progressMs = 0;
+    if (mode === 'different source') current.track.id = 'different';
+    match = track(wanted, 'Second', 'Other');
+    await request('second', 'viewer2');
+    await advanceSongRequests(current);
+    expect(startCalls()).toHaveLength(0);
+    vi.advanceTimersByTime(8000);
+    if (mode === 'finished') {
+      api.mockResolvedValueOnce(Response.json({ currently_playing: track('one'), queue: [] }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    }
+    await advanceSongRequests(current);
+    expect(startCalls()).toHaveLength(mode === 'finished' ? 1 : 0);
+  });
   it.each(['mid-track','other track','device','playlist','manual queue','hold','off','offline','unconfirmed queue','changed during check'])('respects %s', async reason => {
     await standby();
     await request();
