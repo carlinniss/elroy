@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import type { ViewerRanks } from '@/lib/viewer-ranks';
 import type { Spotlight } from '@/lib/viewer-spotlight';
-import { allowOptionalPost, groupGameLines, type ChatPacing } from '@/lib/chat-pacing';
+import { allowOptionalPost, CHAT_INTERVAL_MS, groupGameLines, type ChatPacing } from '@/lib/chat-pacing';
 import { useSearchParams } from 'next/navigation';
 import tmi from 'tmi.js';
 import {
@@ -163,7 +163,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const isActiveRef = useRef(false);
 
   const recentChatRef = useRef<Array<{ user: string; text: string; at: number }>>([]);
-  const chatMessageCountRef = useRef(0);
 
   const silencedUntilRef = useRef(0);
 
@@ -201,10 +200,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const ROULETTE_TICK_MS = 4_000;
   const PICK_TICK_MS = 4_000;
   const COMMAND_HELP_INTERVAL_MS = 7 * 60 * 1000;
-  const CHAT_ACTIVITY_MESSAGE_THRESHOLD = 75;
-  const CHAT_ACTIVITY_CHANCE = 0.55;
-  const chatActivityThresholdRef = useRef(CHAT_ACTIVITY_MESSAGE_THRESHOLD);
-  const chatActivityChanceRef = useRef(CHAT_ACTIVITY_CHANCE);
 
   const SESSION_CHAT_MAX = 600;
   const SESSION_STORAGE_KEY = 'elroy-stream-session';
@@ -612,12 +607,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     }
   }, [controlHeaders, rememberElroyOutbound]);
 
-  const optionalPost = useCallback((welcome = false) => {
+  const optionalPost = useCallback((minimumMessages = 3) => {
     if (isFullyMuted() || !streamLiveRef.current) return false;
     const round = activeTriviaRef.current;
     const playing = Boolean(round && !round.answered) || Object.values(gameActiveRef.current).some(Boolean);
     const last = recentElroyOutboundRef.current.at(-1)?.at ?? 0;
-    return allowOptionalPost(pacing.current, Date.now(), last, playing, welcome);
+    return allowOptionalPost(pacing.current, Date.now(), last, playing, minimumMessages);
   }, []);
 
   const recognition = useCallback(async (body: Record<string, unknown>) => {
@@ -663,7 +658,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const celebrateViewer = (card: Spotlight, automatic = false) => {
     if (isFullyMuted()) return;
     setSpotlight(prev => card.quiet && prev ? prev : card);
-    if (!card.quiet && (!automatic || optionalPost(true))) void sayChat('🎉 Big love to @' + card.username + '! ' + card.detail);
+    if (!card.quiet && (!automatic || optionalPost(1))) void sayChat('🎉 Big love to @' + card.username + '! ' + card.detail);
   };
 
   const communityCommand = async (command: 'ranks' | 'bounty' | 'stats' | 'spotlight' | 'records' | 'goal' | 'hall' | 'weekly' | 'rival', arg: string, extra = '') => {
@@ -2317,12 +2312,20 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     void sayChat(buildCommandsChatReply(username, url));
   }, [sayChat]);
 
-  const maybeAnnounceCommandHelp = useCallback(() => {
-    if (!streamLiveRef.current || isFullyMuted()) return;
-    if (Date.now() - lastCommandHelpAtRef.current < COMMAND_HELP_INTERVAL_MS || !optionalPost()) return;
-    lastCommandHelpAtRef.current = Date.now();
-    announceCommandHelp();
-  }, [announceCommandHelp, optionalPost]);
+  const maybePostToChat = useCallback(() => {
+    const now = Date.now();
+    const start = streamStartedAtRef.current;
+    if (!start || now - start < CHAT_INTERVAL_MS) return;
+    // A reminder takes the same slot as a comment. Keep prompts for busier chat.
+    const helpDue = pacing.current.messages >= 3 && now - lastCommandHelpAtRef.current >= COMMAND_HELP_INTERVAL_MS;
+    if (!optionalPost(1)) return;
+    if (helpDue) {
+      lastCommandHelpAtRef.current = now;
+      announceCommandHelp();
+    } else {
+      void queueBongLogic(buildChatAwarePrompt(now - CHAT_INTERVAL_MS));
+    }
+  }, [announceCommandHelp, buildChatAwarePrompt, optionalPost, queueBongLogic]);
 
   const handleBlackjackCommand = useCallback((
     cmd: string,
@@ -2505,7 +2508,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     if (!triviaPollRef.current) {
       triviaPollRef.current = setInterval(() => {
         runTriviaCycle();
-        maybeAnnounceCommandHelp();
+        maybePostToChat();
       }, TRIVIA_CHECK_MS);
     }
     if (!blackjackPollRef.current) {
@@ -2529,7 +2532,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         void pollSpotifyNowPlaying();
       }, SPOTIFY_POLL_MS);
     }
-  }, [maybeAnnounceCommandHelp, pollStreamLive, pollSpotifyNowPlaying, runStreamCheckin, runTriviaCycle, tickBlackjackTable, tickPickGames, tickRouletteTable]);
+  }, [maybePostToChat, pollStreamLive, pollSpotifyNowPlaying, runStreamCheckin, runTriviaCycle, tickBlackjackTable, tickPickGames, tickRouletteTable]);
 
   const stopStreamMonitoring = useCallback(() => {
     if (streamPollRef.current) {
@@ -2849,7 +2852,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     const chan = process.env.NEXT_PUBLIC_TWITCH_CHANNEL!;
     const normalizedChannel = chan.toLowerCase().replace(/^#/, '');
     await seedElroySpeakerLogins();
-    chatMessageCountRef.current = 0;
     setRuntimeHud((prev) => ({ ...prev, irc: 'connecting…' }));
     const client = new tmi.Client({
       connection: { reconnect: true, secure: true },
@@ -2882,7 +2884,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       const commandOnly = m.trimStart().startsWith('!');
       if (streamLiveRef.current && !isBroadcaster && !rankingBots.has(normalizedUser) && !commandOnly && m.trim()) {
         const pace = pacing.current;
-        if (Date.now() - pace.lastViewer > 300_000) pace.messages = 0;
+        if (Date.now() - pace.lastViewer > CHAT_INTERVAL_MS) pace.messages = 0;
         pace.messages++;
         pace.lastViewer = Date.now();
       }
@@ -2939,15 +2941,6 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
             handleLRoyMisname(username, displayName, m);
           } else if (mentionsElroy(m) || Array.from(m.matchAll(/@([a-z0-9_]+)/gi)).some(([, login]) => elroySpeakerLoginsRef.current.has(login.toLowerCase()) && login.toLowerCase() !== normalizedChannel)) {
             handleElroyMention(username, displayName, m, isBroadcaster);
-          } else if (streamLiveRef.current && !isFullyMuted() && !isBroadcaster) {
-            chatMessageCountRef.current += 1;
-            if (
-              chatMessageCountRef.current >= chatActivityThresholdRef.current
-              && Math.random() < chatActivityChanceRef.current
-            ) {
-              chatMessageCountRef.current = 0;
-              if (optionalPost()) void queueBongLogic(buildChatAwarePrompt());
-            }
           }
         }
       }

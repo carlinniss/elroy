@@ -1,14 +1,15 @@
 export type ChatPacing = { lastOptional: number; lastViewer: number; messages: number };
+export const CHAT_INTERVAL_MS = 4 * 60_000;
 
 export function allowOptionalPost(
   pace: ChatPacing,
   now: number,
   lastPost: number,
   playing: boolean,
-  welcome = false,
+  minimumMessages = 3,
 ) {
-  if (playing || now - lastPost < 20_000 || now - pace.lastOptional < 240_000) return false;
-  if (now - pace.lastViewer > 300_000 || pace.messages < (welcome ? 1 : 3)) return false;
+  if (playing || now - lastPost < 20_000 || now - pace.lastOptional < CHAT_INTERVAL_MS) return false;
+  if (now - pace.lastViewer > CHAT_INTERVAL_MS || pace.messages < minimumMessages) return false;
   pace.lastOptional = now;
   pace.messages = 0;
   return true;

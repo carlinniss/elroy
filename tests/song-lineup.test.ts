@@ -577,7 +577,7 @@ describe('request controls and recognition', () => {
     current = playing('start', 9000);
     await request();
     for (const user of ['active', 'later']) {
-      for (let i = 0; i < 5; i++) await attend(user, false, false);
+      for (let i = 0; i < 5; i++) await attend(user, false);
       match = track(user);
       expect((await request(user, user)).messages[0].includes('Golden')).toBe(user === 'active');
     }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attend, recordActivity, recordBook, recordCasinoRound, syncShow } from '@/lib/recognition';
 import { automaticSpotlight } from '@/lib/viewer-spotlight';
+import { followAge } from '@/lib/follow-tenure';
 import { parseChatCommand } from '@/lib/bot-commands';
 
 vi.mock('@/lib/twitch-mod', () => ({ getFollowInfo: async () => null }));
@@ -12,10 +13,13 @@ describe('viewer recognition', () => {
     vi.setSystemTime(new Date('2026-04-27T17:00:00Z'));
     const start = Date.now();
     await syncShow(true, start, true);
-    expect((await attend('alpha', true, true))?.detail).toContain('First time');
+    const age = followAge('2018-12-16T17:00:00Z');
+    const first = await attend('alpha', true, age);
+    expect(first?.detail).toContain('First time');
+    expect(first?.detail).toContain('7 years 4 months 11 days');
     await syncShow(true, start, true);
-    expect(await attend('alpha', false, true)).toBeUndefined();
-    await attend('bravo', false, false);
+    expect(await attend('alpha', false, age)).toBeUndefined();
+    await attend('bravo', false);
     for (let i = 0; i < 5; i++) {
       await recordActivity('alpha', { type: 'answer', correct: i !== 0 }, String(i));
       await recordActivity('alpha', { type: 'answer', correct: true }, String(i));
@@ -31,7 +35,7 @@ describe('viewer recognition', () => {
     await recordCasinoRound('r2', [{ login: 'alpha', profit: 5000 }]);
     vi.advanceTimersByTime(30 * 60_000);
     await syncShow(true, start, true);
-    await attend('alpha', false, false);
+    await attend('alpha', false);
     expect((await syncShow(false, 0, true)).winner?.username).toBe('alpha');
     expect((await syncShow(false, 0, true)).winner).toBeUndefined();
     const book = await recordBook('alpha');
@@ -42,7 +46,7 @@ describe('viewer recognition', () => {
     for (const title of ['The Professor', 'Channel OG', 'High Roller', 'The Closer', 'Music Historian', 'Resident DJ']) expect(titles).toContain(title);
     vi.advanceTimersByTime(86_400_000);
     await syncShow(true, Date.now(), true);
-    await attend('alpha', false, false);
+    await attend('alpha', false);
     expect(await recordBook('alpha')).toContain('streak 2');
     await syncShow(false, 0, true);
     vi.advanceTimersByTime(86_400_000);
@@ -53,7 +57,7 @@ describe('viewer recognition', () => {
     const ceremony = await syncShow(true, next, true);
     expect(ceremony.awards).toContainEqual({ username: 'alpha', title: 'The Professor', detail: '80% trivia accuracy' });
     expect((await syncShow(true, next, true)).awards).toBeUndefined();
-    await attend('alpha', false, false);
+    await attend('alpha', false);
     expect(await recordBook('alpha')).toContain('streak 1 (best 2)');
     await syncShow(false, 0, true);
   });

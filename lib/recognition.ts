@@ -3,6 +3,7 @@ import { transcriptDate } from '@/lib/transcript';
 import { isOffensiveUsername } from '@/lib/offensive-username';
 import { getBroadcasterLogin } from '@/lib/twitch';
 import { recordMatch } from '@/lib/rivalries';
+import type { FollowAge } from '@/lib/follow-tenure';
 
 const prefix = 'elroy:recognition:';
 const showKey = prefix + 'show';
@@ -23,7 +24,7 @@ type Profile = {
   giftPair?: { at: number; unmatched: number };
 };
 export type Activity =
-  | { type: 'chat'; firstTime: boolean; first: boolean; og: boolean }
+  | { type: 'chat'; firstTime: boolean; first: boolean; follow: FollowAge | null }
   | { type: 'casino'; profit: number }
   | { type: 'win'; music: boolean; closer: boolean }
   | { type: 'answer'; correct: boolean }
@@ -120,7 +121,7 @@ function apply(stats: Totals, event: Activity, now: number, gifts: number) {
     case 'chat':
       add(stats, 'chat');
       stats.lastChat = now;
-      if (event.og) stats.og = 1;
+      if (event.follow?.years) stats.og = 1;
       break;
     case 'answer':
       add(stats, 'answers');
@@ -284,7 +285,7 @@ const categories: Category[] = [
   { title: 'The Recruiter', key: 'raids', threshold: 1, label: 'raids brought in' },
   { title: 'Night Owl', key: 'late', threshold: 3, label: 'streams in the closing minutes' },
   { title: 'Early Bird', key: 'early', threshold: 3, label: 'early arrivals' },
-  { title: 'Channel OG', key: 'og', threshold: 1, label: 'year or more following' },
+  { title: 'Channel OG', key: 'og', threshold: 1, label: 'Channel OG' },
   { title: 'First In', key: 'first', threshold: 3, label: 'first chats' },
   { title: 'Regular', key: 'visits', threshold: 5, label: 'streams attended' },
   { title: 'On a Roll', key: 'longest', threshold: 3, label: 'streams in a row' },
@@ -351,7 +352,7 @@ function entrance(username: string, p: Profile, event: Extract<Activity, { type:
   const firstDay = transcriptDate(new Date(p.firstChat!));
   const today = transcriptDate(new Date(now));
   const years = Number(today.slice(0, 4)) - Number(firstDay.slice(0, 4));
-  const titles = earned(p.all);
+  const titles = earned(p.all).filter(c => c.key !== 'og' || event.follow?.years);
   const lastTime = recap(p.previousVisit);
   const title = titles.length ? titles[(visits - 1) % titles.length] : undefined;
   const facts = [
@@ -360,14 +361,21 @@ function entrance(username: string, p: Profile, event: Extract<Activity, { type:
     ...(visits >= 2 ? [visits + ' streams with the crew'] : []),
   ];
   let detail = '';
+  const chatAnniversary = years > 0 && today.slice(5) === firstDay.slice(5);
+  const visitMilestone = [5, 10, 25, 50, 75].includes(visits) || visits % 100 === 0;
+  const hasRecap = lastTime && visits % 2 === 0;
+  if (event.follow?.years && (visits === 1 || (title?.key === 'og' && !chatAnniversary && !visitMilestone && !hasRecap))) {
+    const opener = event.firstTime ? 'First time in chat! ' : '';
+    return { username, title: 'Channel OG', key: 'welcome:og',
+      detail: opener + 'You’ve been following for ' + event.follow.tenure + '! Thanks for sticking with us.' };
+  }
   if (event.firstTime) detail = 'First time in chat! Welcome to the crew.';
-  else if (years > 0 && today.slice(5) === firstDay.slice(5)) detail = years + (years === 1 ? ' year' : ' years') + ' since your first recorded chat!';
+  else if (chatAnniversary) detail = years + (years === 1 ? ' year' : ' years') + ' since your first recorded chat!';
   else if (last && now - last >= 14 * 86_400_000) detail = 'Welcome back! Good to see you in chat again.';
-  else if ([5, 10, 25, 50, 75].includes(visits) || visits % 100 === 0) detail = 'That makes ' + visits + ' streams together!';
-  else if (lastTime && visits % 2 === 0) detail = 'Welcome back! ' + lastTime;
+  else if (visitMilestone) detail = 'That makes ' + visits + ' streams together!';
+  else if (hasRecap) detail = 'Welcome back! ' + lastTime;
   else if (event.first) detail = 'First one in chat this stream!';
   else if (facts.length) detail = 'Welcome back! ' + facts[(visits - 1) % facts.length] + '.';
-  else if (title) detail = 'A year or more following the channel. Appreciate you!';
   if (detail) return { username, title: p.badges?.length && visits % 2 === 0 ? p.badges.at(-1)! : title?.title ?? 'Welcome', detail };
 }
 
@@ -465,9 +473,9 @@ export async function syncShow(live: boolean, startedAt: number, announce: boole
   return {};
 }
 
-export async function attend(username: string, firstTime: boolean, og: boolean | Promise<boolean>) {
+export async function attend(username: string, firstTime: boolean, follow: FollowAge | null | Promise<FollowAge | null> = null) {
   const show = await currentShow();
   if (!show || show.ended || Date.now() - show.seen >= 120_000 || !validViewer(username)) return;
   const first = await takeOnce('first:' + show.start, 604800);
-  return update(username, { type: 'chat', firstTime, first, og: await og }, '', show, Date.now());
+  return update(username, { type: 'chat', firstTime, first, follow: await follow }, '', show, Date.now());
 }

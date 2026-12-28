@@ -75,6 +75,11 @@ describe('prompts', () => {
     expect(builders.buildMentionPrompt('dtldabs', 'play a song', true)).toContain('host of this stream');
   });
 
+  it('only uses fresh chat for spontaneous comments', () => {
+    expect(builders.buildChatAwarePrompt(Date.now() - 240000)).toContain('a: yo');
+    expect(builders.buildChatAwarePrompt(Date.now() + 60000)).not.toContain('a: yo');
+  });
+
   it('greets with the required opener', () => {
     expect(builders.buildStreamGreetingPrompt(12, 'fact')).toContain('I AM ALIVE!');
   });

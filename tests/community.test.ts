@@ -42,7 +42,7 @@ describe('community features', () => {
       const stats = await viewerStats('alex');
       expect(stats.detail).toContain('2 years 1 day');
       expect(stats.detail).toContain('1 day in chat · Chat points 1 · Trivia points 3');
-      expect((await automaticSpotlight('alex', '3', scores!))?.detail).toContain('2 years');
+      expect((await automaticSpotlight('alex', '3', scores!))?.detail).toContain('2 years 1 day');
       const regular = { chat: 50, regulars: 5 };
       expect(await automaticSpotlight('sam', '4', regular)).toBeNull();
       vi.advanceTimersByTime(901_000);

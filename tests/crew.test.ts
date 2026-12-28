@@ -16,7 +16,7 @@ describe('crew features', () => {
     vi.setSystemTime(start);
     await syncShow(true, start, false);
     for (const name of ['tango', 'june', 'lou']) {
-      await attend(name, false, false);
+      await attend(name, false);
       for (let i = 0; i < 5; i++) await recordActivity(name, { type: 'answer', correct: false }, 'guess' + i);
       if (name === 'tango') expect((await crewGoal()).points).toBe(4);
     }
@@ -28,7 +28,7 @@ describe('crew features', () => {
     vi.advanceTimersByTime(7 * 86400000);
     await syncShow(true, Date.now(), false);
     expect((await crewGoal()).unlocked).toBe(false);
-    expect((await attend('tango', false, false))?.detail).toContain('Last time you won 25 trivia rounds');
+    expect((await attend('tango', false))?.detail).toContain('Last time you won 25 trivia rounds');
     expect(await weeklyProgress('tango')).toContain('0/3');
     expect(await recordBook('tango', true)).toContain('Quick Draw');
     expect(await hallOfFame(1)).toContain('25 trivia wins');
@@ -54,9 +54,21 @@ describe('crew features', () => {
     expect(allowOptionalPost(pace, now, now - 1000, false)).toBe(false);
     expect(allowOptionalPost(pace, now, 0, false)).toBe(true);
     pace.messages = 10;
-    expect(allowOptionalPost(pace, now + 239999, 0, false, true)).toBe(false);
+    expect(allowOptionalPost(pace, now + 239999, 0, false, 1)).toBe(false);
     expect(allowOptionalPost(pace, now + 240000, 0, false)).toBe(true);
     expect(groupGameLines(['round', 'win', 'x'.repeat(460)])).toEqual(['round • win', 'x'.repeat(460)]);
+  });
+
+  it('allows a single fresh line to start conversation every four minutes without repeating in quiet chat', () => {
+    const now = Date.now();
+    const pace = { messages: 1, lastViewer: now, lastOptional: now };
+    expect(allowOptionalPost(pace, now + 239999, 0, false, 1)).toBe(false);
+    expect(allowOptionalPost(pace, now + 240000, 0, false, 1)).toBe(true);
+    expect(allowOptionalPost(pace, now + 480000, 0, false, 1)).toBe(false);
+    pace.messages = 1;
+    expect(allowOptionalPost(pace, now + 480000, 0, false, 1)).toBe(false);
+    pace.lastViewer = now + 470000;
+    expect(allowOptionalPost(pace, now + 480000, 0, false, 1)).toBe(true);
   });
 
   it('restores the previous mode after a timed break and honors manual overrides', async () => {

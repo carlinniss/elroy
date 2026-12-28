@@ -15,8 +15,8 @@ export type ElroyPromptContext = {
 };
 
 export function createElroyPromptBuilders(ctx: ElroyPromptContext) {
-  const buildChatAwarePrompt = () => {
-    const recent = ctx.recentChat().slice(0, 8);
+  const buildChatAwarePrompt = (since: number) => {
+    const recent = ctx.recentChat().filter(line => line.at >= since).slice(0, 8);
     if (!recent.length) {
       return 'Drop a short check-in for Twitch chat without greeting anyone by name.';
     }

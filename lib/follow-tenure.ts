@@ -30,8 +30,10 @@ export function followAge(iso: string, now = new Date()) {
   const milestone = days < 7 && ([1, 3, 6].includes(months) || (months > 0 && months % 12 === 0))
     ? parts.join(' ') : null;
   if (days) parts.push(days + (days === 1 ? ' day' : ' days'));
-  return { since, tenure: parts.join(' ') || 'less than a day', milestone };
+  return { since, years, tenure: parts.join(' ') || 'less than a day', milestone };
 }
+
+export type FollowAge = NonNullable<ReturnType<typeof followAge>>;
 
 export function formatFollowTenure(iso: string) {
   return followAge(iso)?.tenure ?? 'recently';

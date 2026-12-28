@@ -230,11 +230,10 @@ export function formatProfileFacts(profile: UserMemoryProfile): string {
 }
 
 export function buildAboutMePrompt(profile: UserMemoryProfile, followTenure?: string): string {
-  const followLine = followTenure
-    ? `\nIf relevant, you may mention they've been following for about ${followTenure}.`
-    : profile.followedAt
-      ? `\nIf relevant, mention how long they've been following based on the facts below.`
-      : '';
+  const duration = followTenure ?? (profile.followedAt && formatFollowTenure(profile.followedAt));
+  const followLine = duration
+    ? `\nThank them for following the channel. Use this full duration exactly, without rounding it or confusing it with chat history: ${duration}.`
+    : '';
   return `A viewer named ${profile.displayName} (login: ${profile.login}) just used !aboutme in Twitch chat.
 
 Here is everything you currently know about them. Only reference facts from this list — do not invent details:
@@ -245,7 +244,7 @@ Tell them what you remember in your Elroy OG voice — direct, crusty, playful, 
 
 export function buildAboutMeUnknownPrompt(username: string, followTenure?: string): string {
   const followLine = followTenure
-    ? ` They have been following for about ${followTenure}, so mention that even though your file is thin.`
+    ? ` Thank them for following the channel for ${followTenure}. Keep that exact duration even though your file is thin.`
     : '';
   return `A viewer named ${username} used !aboutme but you have almost no file on them yet.${followLine}
 
