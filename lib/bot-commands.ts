@@ -6,7 +6,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  */
 export type BotCommandId =
   | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'spotlight'
-  | 'callme' | 'birthday' | 'favorite' | 'entrance' | 'respect'
+  | 'callme' | 'birthday' | 'favorite' | 'entrance' | 'respect' | 'emotes'
   | 'trivia' | 'leaderboard' | 'answer' | 'records'
   | 'hall' | 'goal' | 'weekly' | 'rival' | 'sucks' | 'keep'
   | 'chips' | 'bjtop' | 'loan' | 'debt' | 'give' | 'season'
@@ -48,7 +48,8 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         description: 'Ask Elroy in Twitch chat about the stream title, game, or Spotify.',
         example: 'Elroy what game are we on?',
       },
-      { id: 'ranks', command: '!elroyranks', description: 'See the monthly top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
+      { id: 'ranks', command: '!elroyranks', description: 'See the all-time top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
+      { id: 'emotes', command: '!emotes', description: 'See the three most used Twitch emotes, total uses and the date Elroy first saw each one.' },
       { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points. Entrance cards celebrate 1, 3, 5, 7 and 10 years following.' },
       { id: 'callme', command: '!callme', description: 'Pick a public nickname for Elroy to use. Use 2–18 letters, numbers, _ or -. Type !callme off to remove it.', example: '!callme Ace' },
       { id: 'birthday', command: '!birthday', description: 'Optional public birthday shoutout when you chat on your birthday. Share only MM/DD, never a year. Your command is public. Type !birthday off to remove the saved date.', example: '!birthday 04/20' },
@@ -77,7 +78,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
     title: 'Trivia & leaderboards',
     summary: 'Trivia is off by default — type !trivia in chat to start a round (5-minute answer window with hints).',
     commands: [
-      { id: 'answer', command: '!answer', description: 'Send a trivia guess. Your first !answer per round counts toward accuracy. Five rounds qualify you for the monthly award.', example: '!answer your guess' },
+      { id: 'answer', command: '!answer', description: 'Send a trivia guess. Your first !answer per round counts toward accuracy. Five rounds qualify you for the all-time accuracy award.', example: '!answer your guess' },
       {
         id: 'trivia', command: '!trivia',
         description: 'Start a trivia round while live. Optional category: cannabis, freaky, or music90s.',
@@ -91,7 +92,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
       {
         id: 'season',
         command: '!season',
-        description: "This month's trivia season standings — all categories, resets on the 1st.",
+        description: "All-time trivia standings across all categories. Scores never reset each month.",
       },
     ],
   },
@@ -313,14 +314,14 @@ const CHAT_HELP_TEASERS = [
   'Chat can start a crew challenge! Type !elroybounty, then !trivia. Win five rounds with at least three different winners before time runs out and each contributor earns 100 OG chips.',
   'Your turn to deal. Type !bj to open blackjack or grab a seat, then !bet 50 when betting opens. On your turn, type !hit for a card or !stand to hold.',
   'Who made you feel welcome? Type !respect @viewer welcome to give them your Community MVP vote. You get one vote per stream.',
-  'Who’s been holding down chat this month? Type !elroyranks for chat points, !elroyranks regulars for days chatting, or !elroyranks trivia for trivia points.',
+  'Who’s been holding down chat since the beginning? Type !elroyranks for chat points, !elroyranks regulars for days chatting, or !elroyranks trivia for trivia points.',
   'Got a music head in the room? Type !trivia music90s to start a round. Type !answer followed by your guess. First correct answer takes the points.',
   'Check !elroyweekly to earn a title. Type !elroyrecords for personal bests or !elroyhall to see the Hall of Fame.',
   'What should I call you? Try !callme Ace or share a favorite with !elroyfavorite game Tekken. After five streams, pick an entrance with !entrance royal.',
   'Unlock double trivia points together! Check !elroygoal for progress or !elroyrival @viewer to see your shared game results.',
   'Anyone can open roulette. Type !roulette, then !rbet red 50 to put 50 play-money chips on red. Type !chips to see your stack.',
   'Feeling lucky? Type !pick3 to open a draw, then !p3bet straight 420 10 to play 420 in that exact order for 10 chips. For four digits, try !pick4 and !p4bet straight 1234 10.',
-  'How long have you been with the crew? Type !elroystats to see your follow date, days in chat and monthly points.',
+  'How long have you been with the crew? Type !elroystats to see your follow date, days in chat and all-time points.',
 ];
 
 export const SONG_REQUEST_INVITE = '🎵 Song requests are open! What do you want to hear? Type !sr song title by artist or !sr followed by a Spotify track link. Check your wait with !mysongs.';

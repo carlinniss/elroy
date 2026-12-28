@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { matchesTriviaAnswer } from '@/lib/cannabis-trivia';
 import { clampReplyLength } from '@/lib/chat-reply';
 import { formatViewerBrief, type UserMemoryProfile } from '@/lib/user-memory';
-import { currentSeasonId, formatSeasonName } from '@/lib/trivia-scores';
+import { combinedTriviaLeaders, formatCombinedTrivia, incrementTriviaWin } from '@/lib/trivia-scores';
 import { createElroyPromptBuilders } from '@/lib/elroy-prompts';
 
 describe('trivia answers', () => {
@@ -53,10 +53,11 @@ describe('viewer brief', () => {
   });
 });
 
-describe('trivia season', () => {
-  it('uses year-month ids', () => {
-    expect(currentSeasonId(new Date('2026-09-15T12:00:00Z'))).toBe('2026-09');
-    expect(formatSeasonName('2026-09')).toBe('September 2026');
+describe('permanent trivia standings', () => {
+  it('combines points across categories', async () => {
+    await incrementTriviaWin('og', 'cannabis', 3);
+    await incrementTriviaWin('og', 'music90s', 5);
+    expect(formatCombinedTrivia(await combinedTriviaLeaders())).toContain('og (8)');
   });
 });
 

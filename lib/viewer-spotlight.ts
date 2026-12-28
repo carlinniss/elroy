@@ -24,7 +24,7 @@ export async function viewerStats(username: string): Promise<Spotlight> {
   if (age) details.push('Following for ' + age.tenure + ' (since ' + age.since + ')');
   if (scores.chat || scores.regulars || scores.trivia) {
     const days = scores.regulars + (scores.regulars === 1 ? ' day in chat' : ' days in chat');
-    details.push('This month: ' + days + ' · Chat points ' + scores.chat + ' · Trivia points ' + scores.trivia);
+    details.push('All time · ' + days + ' · Chat points ' + scores.chat + ' · Trivia points ' + scores.trivia);
   }
   return { username, detail: details.join(' • '), loyalty: age && loyaltyBadge(age.years) || undefined };
 }
@@ -136,12 +136,12 @@ export async function automaticSpotlight(username: string, userId: string | unde
     card.loyalty = loyaltyBadge(age.years);
     card.detail = age.tenure + ' following the channel since ' + age.since + '! Thanks for sticking with us.';
     key = anniversaryKey;
-  } else if ([5, 10, 15, 20, 25, 30].includes(scores.regulars) && !seen.has(day.slice(0, 7) + ':days:' + scores.regulars)) {
-    card.detail = scores.regulars + ' days in chat this month! Thanks for showing up for the crew.';
-    key = day.slice(0, 7) + ':days:' + scores.regulars;
-  } else if ([100, 250, 500, 1000].includes(scores.chat)) {
-    card.detail = scores.chat + ' chat points this month! Appreciate you keeping the conversation going.';
-    key = day.slice(0, 7) + ':chat:' + scores.chat;
+  } else if (([5, 10, 15, 20, 25, 30, 50, 75, 100, 200, 365].includes(scores.regulars) || scores.regulars >= 400 && scores.regulars % 100 === 0) && !seen.has('all:days:' + scores.regulars)) {
+    card.detail = scores.regulars + ' days in chat all time! Thanks for showing up for the crew.';
+    key = 'all:days:' + scores.regulars;
+  } else if (([100, 250, 500].includes(scores.chat) || scores.chat >= 1000 && scores.chat % 1000 === 0)) {
+    card.detail = scores.chat + ' chat points all time! Appreciate you keeping the conversation going.';
+    key = 'all:chat:' + scores.chat;
   } else if (welcome) {
     key = welcome.key;
   } else {

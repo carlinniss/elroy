@@ -34,7 +34,8 @@ describe('viewer recognition', () => {
     await recordCasinoRound('r2', [{ login: 'alpha', profit: 900 }, { login: 'alpha', profit: -100 }]);
     await recordCasinoRound('r2', [{ login: 'alpha', profit: 5000 }]);
     vi.advanceTimersByTime(30 * 60_000);
-    await syncShow(true, start, true);
+    const allTime = await syncShow(true, start, true);
+    expect(allTime.awards).toContainEqual({ username: 'alpha', title: 'The Professor', detail: '80% trivia accuracy' });
     await attend('alpha', false);
     expect((await syncShow(false, 0, true)).winner?.username).toBe('alpha');
     expect((await syncShow(false, 0, true)).winner).toBeUndefined();
@@ -55,7 +56,7 @@ describe('viewer recognition', () => {
     vi.setSystemTime(new Date('2026-05-01T17:00:00Z'));
     const next = Date.now() - 61_000;
     const ceremony = await syncShow(true, next, true);
-    expect(ceremony.awards).toContainEqual({ username: 'alpha', title: 'The Professor', detail: '80% trivia accuracy' });
+    expect(ceremony.awards ?? []).not.toContainEqual({ username: 'alpha', title: 'The Professor', detail: '80% trivia accuracy' });
     expect((await syncShow(true, next, true)).awards).toBeUndefined();
     await attend('alpha', false);
     expect(await recordBook('alpha')).toContain('streak 1 (best 2)');

@@ -131,7 +131,7 @@ Elroy ignores his own messages and won't reply to his opening lines or system br
 | --- | --- | --- |
 | `!trivia` | Everyone | Start a trivia round (optional: `cannabis`, `freaky`, `music90s`). Off until someone asks. |
 | `!leaderboard` / `!lb` | Everyone | Trivia leaders (cannabis / freaky / 90s). |
-| `!season` | Everyone | This month's trivia season (all categories, resets on the 1st — `ELROY_TIMEZONE`). |
+| `!season` | Everyone | Top five all-time trivia scores across categories. |
 
 Categories: **cannabis**, **freaky**, **90s music** — intro emoji/text matches the actual question.
 
@@ -191,7 +191,15 @@ Use `!sr break 15` for a 15-minute pause. The host or a mod can choose 1–180 m
 
 While Spotify is playing on the stream computer, the broadcaster can type `!sr pin` to tie requests to that device. Use `!sr hold` and `!sr resume` to pause and resume handoffs and voting while still accepting requests. Use `!sr replay` to bring the last missed request back to the front of Elroy's line.
 
-### Monthly ranks and daily bounty
+### All-time ranks and daily bounty
+
+Chat points, distinct days in chat and trivia points carry forward indefinitely. Chat and regulars boards import retained scores once. Trivia combines the three permanent category boards. Weekly challenges, daily bounties and stream awards still run on their own schedules.
+
+Use `!callme Ace`, `!elroyfavorite artist Prince` or `!elroyfavorite game Tekken` to personalize public greetings. The optional `!birthday MM/DD` command is public. Only share a month and day. After chatting in five streams, use `!entrance vinyl`, `arcade` or `royal`. Replace a saved value with `off` to remove it. Nominate one other chatter per stream with `!respect @viewer`, optionally followed by `welcome`, `help` or `fun`.
+
+Use `!emotes` for the top three Twitch emotes, first-use dates and total uses. Counts start when tracking is enabled and cover ordinary messages received by the connected overlay. Repeated uses count individually. Elroy and known bots are excluded. The tally stores emote IDs, names, dates and counts. Temporary message IDs prevent duplicates.
+
+Support reminders use an existing optional chat slot after 20 minutes of active streaming, at most twice per stream and at least one hour apart. Elroy only asks for his own gift sub after a verified negative subscription check, at most once per week.
 
 Use `!elroygoal` to see the crew’s progress. The first chat appearance, each round with an explicit trivia guess, each requested song played and each completed casino round earn one point each, capped at four per viewer. At 12 points, new trivia rounds pay double for the rest of this stream.
 
@@ -201,11 +209,11 @@ During live playback, vote with `!sucks` or `!keep`. Three distinct skip votes a
 
 Optional remarks, welcomes and reminders share a four-minute gap and pause during active games. Elroy uses the existing greeting or an entrance card for occasional highlights from a returning viewer’s previous visit.
 
-Type `!elroystats` for your Twitch follow date and monthly scores. The host and mods can use `!elroyspotlight @viewer` to share them in chat and on screen for 12 seconds. Entrances and milestones share a limit of two automatic chat shoutouts per viewer per channel day with at least 7½ minutes between shoutouts across the channel. Additional arrivals can get a silent card every two minutes.
+Type `!elroystats` for your Twitch follow date and all-time scores. The host and mods can use `!elroyspotlight @viewer` to share them in chat and on screen for 12 seconds. Entrances and milestones share a limit of two automatic chat shoutouts per viewer per channel day with at least 7½ minutes between shoutouts across the channel. Additional arrivals can get a silent card every two minutes.
 
-`!elroyrecords` shows attendance, streaks, songs played, games and support. Add `titles` to see your earned titles. One message during a live stream counts as attendance. Early arrivals are in the first ten minutes. Night Owl credits the final ten minutes of broadcasts lasting at least twenty minutes. The first recorded chat date starts with this release. Elroy awards Viewer of the Stream for participation across categories and displays the previous month’s winners on the next month’s first live stream.
+`!elroyrecords` shows attendance, streaks, songs played, games and support. Add `titles` to see your earned titles. One message during a live stream counts as attendance. Early arrivals are in the first ten minutes. Night Owl credits the final ten minutes of broadcasts lasting at least twenty minutes. The first recorded chat date starts with this release. Elroy awards Viewer of the Stream for participation across categories and recognizes new all-time leaders on screen.
 
-Use `!answer your guess` during trivia. The first explicit guess per player per round counts toward accuracy. Five scored rounds qualify for the monthly accuracy award. Later guesses and ordinary correct chat messages can still win. The question stays on screen with a timer, instructions and hints until the round ends.
+Use `!answer your guess` during trivia. The first explicit guess per player per round counts toward accuracy. Five scored rounds qualify for the all-time accuracy award. Later guesses and ordinary correct chat messages can still win. The question stays on screen with a timer, instructions and hints until the round ends.
 
 Elroy invites chat to request music when Spotify is playing and the request queue is ready. While requests stay open, a music invite takes the place of a regular help reminder about every 21 minutes.
 

@@ -143,14 +143,13 @@ export async function incrementTriviaWin(
         return incrementMemoryScore(username, category, safePoints);
       }
       await redisCommand(['HSET', DISPLAY_NAMES_KEY, login, username.trim()]);
-      await recordSeasonPoints(login, safePoints);
+
       return score;
     } catch (error) {
       console.error('Redis trivia score write failed, using memory fallback', error);
     }
   }
 
-  await recordSeasonPoints(login, safePoints);
   return incrementMemoryScore(username, category, safePoints);
 }
 
@@ -218,99 +217,36 @@ export function formatTriviaLeaderboardChatMessage(leaders: TriviaLeaders): stri
   return `🏆 Trivia top 3: ${parts.join(' | ')}`;
 }
 
-// ── Monthly trivia season ────────────────────────────────────────────────────
-// All-time boards reward whoever has been around longest; a monthly season gives newer
-// viewers something winnable. Points across all categories count toward one board.
-
-const SEASON_KEY_PREFIX = 'elroy:trivia:season:';
-const SEASON_TTL_SECONDS = 120 * 24 * 60 * 60;
-export const SEASON_LEADERBOARD_SIZE = 5;
-
-/** "2026-09" in the channel's timezone (ELROY_TIMEZONE, default America/New_York). */
-export function currentSeasonId(now = new Date()): string {
-  const timeZone = process.env.ELROY_TIMEZONE?.trim() || 'America/New_York';
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit' })
-      .formatToParts(now);
-    const year = parts.find((part) => part.type === 'year')?.value;
-    const month = parts.find((part) => part.type === 'month')?.value;
-    if (year && month) return `${year}-${month}`;
-  } catch {
-    /* bad timezone env — fall back to UTC */
-  }
-  return now.toISOString().slice(0, 7);
-}
-
-export function formatSeasonName(seasonId: string): string {
-  const [year, month] = seasonId.split('-').map(Number);
-  if (!year || !month) return seasonId;
-  const name = new Date(Date.UTC(year, month - 1, 15)).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
-  return `${name} ${year}`;
-}
-
-const memorySeason = new Map<string, Map<string, number>>();
-
-export async function seasonPointsFor(login: string, seasonId: string) {
+// Sum the existing permanent category boards. This also includes wins recorded
+// before combined standings were introduced, without counting season copies twice.
+export async function triviaPointsFor(login: string) {
   if (hasRedisStorage()) {
-    return Number(await redisCommand(['ZSCORE', SEASON_KEY_PREFIX + seasonId, login]));
+    const values = await redisPipeline(Object.values(SCORE_KEY).map(key => ['ZSCORE', key, login]));
+    return (values ?? []).map(v => Number(v ?? 0)).reduce((a,b) => a + b, 0);
   }
-  return memorySeason.get(seasonId)?.get(login) ?? 0;
+  return Object.values(getMemoryScores()).reduce((sum, board) => sum + (board.get(login)?.score ?? 0), 0);
 }
 
-async function recordSeasonPoints(login: string, points: number) {
-  const seasonId = currentSeasonId();
-  if (hasRedisStorage()) {
-    try {
-      const key = `${SEASON_KEY_PREFIX}${seasonId}`;
-      await redisPipeline([
-        ['ZINCRBY', key, String(points), login],
-        ['EXPIRE', key, String(SEASON_TTL_SECONDS)],
-      ]);
-      return;
-    } catch (error) {
-      console.error('Redis trivia season write failed', error);
+export async function combinedTriviaLeaders(limit = 5): Promise<TriviaLeader[]> {
+  const totals = new Map<string, number>();
+  const redis = hasRedisStorage();
+  if (redis) {
+    const rows = await redisCommand(['ZUNION', 3, ...Object.values(SCORE_KEY), 'WITHSCORES']);
+    if (!Array.isArray(rows)) throw new Error('Trivia scores unavailable');
+    for (let i = 0; i < rows.length; i += 2) totals.set(String(rows[i]), Number(rows[i + 1]));
+  } else {
+    for (const board of Object.values(getMemoryScores())) {
+      for (const [login, entry] of board) totals.set(login, (totals.get(login) ?? 0) + entry.score);
     }
   }
-  const board = memorySeason.get(seasonId) ?? new Map<string, number>();
-  board.set(login, (board.get(login) ?? 0) + points);
-  memorySeason.set(seasonId, board);
+  const top = [...totals].filter(([login, points]) => !SANDBOX_LOGINS.has(login) && points > 0)
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).slice(0, limit);
+  return Promise.all(top.map(async ([login, score]) => ({
+    username: redis ? await getRedisDisplayName(login) ?? login : login, score,
+  })));
 }
 
-export async function getTriviaSeasonLeaders(
-  limit = SEASON_LEADERBOARD_SIZE,
-): Promise<{ seasonId: string; leaders: TriviaLeader[] }> {
-  const seasonId = currentSeasonId();
-  if (hasRedisStorage()) {
-    try {
-      const rows = await redisCommand(['ZREVRANGE', `${SEASON_KEY_PREFIX}${seasonId}`, '0', String(limit - 1), 'WITHSCORES']);
-      const leaders: TriviaLeader[] = [];
-      if (Array.isArray(rows)) {
-        for (let i = 0; i < rows.length; i += 2) {
-          const login = String(rows[i]);
-          if (SANDBOX_LOGINS.has(login)) continue;
-          const score = Number.parseFloat(String(rows[i + 1]));
-          if (!Number.isFinite(score) || score <= 0) continue;
-          leaders.push({ username: (await getRedisDisplayName(login)) ?? login, score });
-        }
-      }
-      return { seasonId, leaders };
-    } catch (error) {
-      console.error('Redis trivia season read failed', error);
-    }
-  }
-  const board = memorySeason.get(seasonId) ?? new Map<string, number>();
-  const leaders = [...board.entries()]
-    .filter(([login]) => !SANDBOX_LOGINS.has(login))
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, limit)
-    .map(([login, score]) => ({ username: login, score }));
-  return { seasonId, leaders };
-}
-
-export function formatTriviaSeasonChatMessage(seasonId: string, leaders: TriviaLeader[]): string {
-  const name = formatSeasonName(seasonId);
-  if (!leaders.length) {
-    return `🏅 ${name} trivia season is wide open — nobody's on the board yet. !trivia to start a round.`;
-  }
-  return `🏅 ${name} trivia season: ${leaders.map((entry, index) => `${index + 1}. ${entry.username} (${entry.score})`).join(', ')}`;
+export function formatCombinedTrivia(leaders: TriviaLeader[]) {
+  return leaders.length ? '🏅 All-time trivia • ' + formatLeaderList(leaders)
+    : '🏅 No trivia points yet. Type !trivia to start a round.';
 }

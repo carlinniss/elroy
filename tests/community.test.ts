@@ -57,10 +57,11 @@ describe('community features', () => {
     }
   });
 
-  it('credits spaced chat, counts days once, and retains monthly scores', async () => {
+  it('credits spaced chat, counts days once, and retains all-time scores across the new year', async () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date('2026-05-12T17:00:00Z'));
+      vi.setSystemTime(new Date('2026-12-31T17:00:00Z'));
+      await incrementTriviaWin('homie', 'freaky', 8);
       await creditChat('homie');
       await creditChat('homie');
       vi.advanceTimersByTime(10_000);
@@ -69,7 +70,10 @@ describe('community features', () => {
       expect((await getViewerRanks()).regulars).toContainEqual({ username: 'homie', score: 1 });
       vi.advanceTimersByTime(24 * 60 * 60_000);
       await creditChat('homie');
-      expect((await getViewerRanks()).regulars).toContainEqual({ username: 'homie', score: 2 });
+      const ranks = await getViewerRanks();
+      expect(ranks.trivia).toContainEqual({ username: 'homie', score: 8 });
+      expect(ranks.chat).toContainEqual({ username: 'homie', score: 3 });
+      expect(ranks.regulars).toContainEqual({ username: 'homie', score: 2 });
     } finally { vi.useRealTimers(); }
   });
 

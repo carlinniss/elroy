@@ -304,7 +304,7 @@ Then test in chat:
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Optional | Part 9 |
 | `SPOTIFY_REDIRECT_URI` | No | Leave blank on Docker |
 | `ELROY_REWARD_ROAST_ID` / `ELROY_REWARD_ASK_ID` | No | Part 10, only if auto-detect fails |
-| `ELROY_TIMEZONE` | No | Monthly trivia season reset (default America/New_York) |
+| `ELROY_TIMEZONE` | No | Daily credit, birthdays and anniversaries (default America/New_York) |
 | `TRIVIA_DISABLE_GEMINI` | No | `true` = only use the built-in question bank |
 | `TRIVIA_ADMIN_SECRET` | No | Admin-only trivia cleanup scripts |
 

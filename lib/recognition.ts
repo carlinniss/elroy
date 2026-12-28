@@ -17,7 +17,7 @@ type Totals = Partial<Record<'visits' | 'early' | 'first' | 'late' | 'songs' | '
   | 'bigWin' | 'comeback' | 'gap' | 'recovered' | 'casino' | 'closers' | 'gifts' | 'raids' | 'chat'
   | 'viewer' | 'lastChat' | 'longest' | 'og' | 'respect', number>>;
 type Profile = {
-  all: Totals; month: string; monthly: Totals; show: number; session: Totals;
+  all: Totals; show: number; session: Totals;
   previousVisit?: Totals;
   weekly?: { start: string; totals: Totals };
   badges?: string[];
@@ -70,8 +70,6 @@ async function rows(key: string): Promise<Array<[string, Totals]>> {
 }
 
 const sessionKey = (start: number) => prefix + 'session:' + start;
-const monthlyKey = (month: string) => prefix + 'month:' + month;
-const monthOf = (at: number) => transcriptDate(new Date(at)).slice(0, 7);
 
 const challenges = [
   { key: 'answers', target: 5, task: 'Use !answer in 5 trivia rounds', title: 'Quick Draw' },
@@ -179,19 +177,17 @@ function unpairedGifts(profile: Profile, event: Activity, now: number) {
   return balance * delta < 0 ? Math.max(0, event.count - Math.abs(balance)) : event.count;
 }
 
-// Compare-and-set the viewer and both award indexes together. Replay protection
+// Compare-and-set the viewer and the stream index together. Replay protection
 // belongs to the same write so simultaneous game and chat events cannot lose updates.
 const commit = `
-if ARGV[6] ~= '' and redis.call('EXISTS', KEYS[4]) == 1 then return -1 end
+if ARGV[5] ~= '' and redis.call('EXISTS', KEYS[3]) == 1 then return -1 end
 if (redis.call('HGET', KEYS[1], ARGV[1]) or '') ~= ARGV[2] then return 0 end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
-redis.call('HSET', KEYS[2], ARGV[1], ARGV[4])
-redis.call('EXPIRE', KEYS[2], 7776000)
-if ARGV[5] ~= '' then
-  redis.call('HSET', KEYS[3], ARGV[1], ARGV[5])
-  redis.call('EXPIRE', KEYS[3], 604800)
+if ARGV[4] ~= '' then
+  redis.call('HSET', KEYS[2], ARGV[1], ARGV[4])
+  redis.call('EXPIRE', KEYS[2], 604800)
 end
-if ARGV[6] ~= '' then redis.call('SET', KEYS[4], '1', 'EX', ARGV[7]) end
+if ARGV[5] ~= '' then redis.call('SET', KEYS[3], '1', 'EX', ARGV[6]) end
 return 1`;
 
 function validViewer(login: string) {
@@ -227,22 +223,20 @@ export async function nominate(login: string, userId: string, input: string): Pr
 }
 
 async function update(login: string, event: Activity, id: string, show: Show | null, now: number) {
-  const month = monthOf(now);
   const challenge = challengeAt(now);
   // The nomination and voter lock commit together, even if simultaneous votes name different people.
   const dedupe = event.type === 'respect' ? prefix + 'nomination:' + show?.start + ':' + id
     : id ? prefix + 'event:' + login + ':' + event.type + ':' + id : '';
   for (let attempt = 0; attempt < 8; attempt++) {
     const raw = await read(profiles, login);
-    const p: Profile = raw ? JSON.parse(raw) : { all: {}, month, monthly: {}, show: 0, session: {} };
-    if (p.month !== month) { p.month = month; p.monthly = {}; }
+    const p: Profile = raw ? JSON.parse(raw) : { all: {}, show: 0, session: {} };
     if (show && p.show !== show.start) {
       if (p.session.visits) p.previousVisit = p.session;
       p.show = show.start;
       p.session = {};
       delete p.pendingArrival;
     }
-    const totals = show ? [p.all, p.monthly, p.session] : [p.all, p.monthly];
+    const totals = show ? [p.all, p.session] : [p.all];
     if (show) {
       if (p.weekly?.start !== challenge.start) p.weekly = { start: challenge.start, totals: {} };
       totals.push(p.weekly.totals);
@@ -270,11 +264,10 @@ async function update(login: string, event: Activity, id: string, show: Show | n
     if (show && (p.weekly?.totals[challenge.key] ?? 0) >= challenge.target && !p.badges?.includes(challenge.title)) {
       p.badges = [...(p.badges ?? []), challenge.title];
     }
-    const monthly = JSON.stringify([login, p.monthly]);
     const session = show ? JSON.stringify([login, p.session]) : '';
     if (hasRedisStorage()) {
-      const result = Number(await redisCommand(['EVAL', commit, 4, profiles, monthlyKey(month), sessionKey(p.show), dedupe,
-        login, raw, JSON.stringify(p), monthly, session, dedupe, event.type === 'respect' ? 604800 : 172800]));
+      const result = Number(await redisCommand(['EVAL', commit, 3, profiles, sessionKey(p.show), dedupe,
+        login, raw, JSON.stringify(p), session, dedupe, event.type === 'respect' ? 604800 : 172800]));
       if (result === -1) return;
       if (!result) continue;
     } else {
@@ -282,7 +275,6 @@ async function update(login: string, event: Activity, id: string, show: Show | n
       if (dedupe && memory.has(dedupe)) return;
       if (dedupe) memory.set(dedupe, '1');
       memory.set(profiles + '/' + login, JSON.stringify(p));
-      memory.set(monthlyKey(month) + '/' + login, monthly);
       if (show) memory.set(sessionKey(p.show) + '/' + login, session);
     }
     return { entrance: welcome && event.type === 'chat' ? entrance(login, p, { ...event, ...welcome }, now, welcome.last) : undefined };
@@ -355,7 +347,7 @@ function earned(stats: Totals) {
   return categories.filter(c => value(stats, c.key) >= c.threshold);
 }
 
-// Lifetime counters only increase, so an induction survives season and weekly resets.
+// Lifetime counters only increase, so an induction survives weekly resets.
 function honors(stats: Totals) {
   const titles: string[] = [];
   if ((stats.visits ?? 0) >= 50) titles.push('50 streams');
@@ -476,17 +468,22 @@ export async function recordBook(login: string, titlesOnly = false) {
   return parts.filter(Boolean).join(' • ');
 }
 
-async function monthlyAwards(now: number) {
-  const month = monthOf(now);
-  const [y, m] = month.split('-').map(Number);
-  const previous = new Date(Date.UTC(y, m - 2, 15)).toISOString().slice(0, 7);
-  const entrants = await rows(monthlyKey(previous));
+async function lifetimeAwards() {
+  const data = hasRedisStorage() ? await redisCommand(['HGETALL', profiles])
+    : [...memory].filter(([key]) => key.startsWith(profiles + '/')).flatMap(([key, value]) => [key.slice(profiles.length + 1), value]);
+  const entrants: [string, Totals][] = [];
+  if (Array.isArray(data)) {
+    for (let i = 0; i < data.length; i += 2) {
+      const login = String(data[i]);
+      if (validViewer(login)) entrants.push([login, (JSON.parse(String(data[i + 1])) as Profile).all]);
+    }
+  }
   const awards: Award[] = [];
   for (const category of categories) {
     if (category.key === 'og') continue;
     const winner = entrants.filter(([, stats]) => value(stats, category.key) > 0)
       .sort(([a, x], [b, y]) => value(y, category.key) - value(x, category.key) || a.localeCompare(b))[0];
-    if (winner) awards.push({ username: winner[0], title: category.title, detail: describe(winner[1], category) });
+    if (winner && await takeOnce('all-leader:' + category.key + ':' + winner[0], 315360000)) awards.push({ username: winner[0], title: category.title, detail: describe(winner[1], category) });
   }
   return awards;
 }
@@ -532,8 +529,8 @@ export async function syncShow(live: boolean, startedAt: number, announce: boole
   if (hasRedisStorage()) await redisCommand(['SET', showKey, JSON.stringify(show)]);
   else memory.set(showKey, JSON.stringify(show));
   if (!live && winner && announce && await takeOnce('winner:' + show.start, 604800)) return winner;
-  if (live && announce && now - show.start >= 60_000 && await takeOnce('awards:' + monthOf(now), 3_456_000)) {
-    const awards = await monthlyAwards(now);
+  if (live && announce && now - show.start >= 60_000 && await takeOnce('all-awards:' + show.start, 604800)) {
+    const awards = await lifetimeAwards();
     if (awards.length) return { awards };
   }
   return {};

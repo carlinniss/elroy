@@ -1,6 +1,6 @@
 import { transcriptDate } from '@/lib/transcript';
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
-import { currentSeasonId, getTriviaSeasonLeaders, seasonPointsFor } from '@/lib/trivia-scores';
+import { combinedTriviaLeaders, triviaPointsFor } from '@/lib/trivia-scores';
 
 export type Leader = { username: string; score: number };
 export type ViewerRanks = Record<'chat' | 'regulars' | 'trivia', Leader[]>;
@@ -13,27 +13,43 @@ if redis.call('SET', KEYS[3], '1', 'NX', 'PX', 10000) then
   if redis.call('SADD', KEYS[4], ARGV[1]) == 1 then
     redis.call('ZINCRBY', KEYS[2], 1, ARGV[1])
   end
-  redis.call('EXPIRE', KEYS[1], 3456000)
-  redis.call('EXPIRE', KEYS[2], 3456000)
   redis.call('EXPIRE', KEYS[4], 172800)
   return {points, redis.call('ZSCORE', KEYS[2], ARGV[1])}
 end
 return nil`;
 
-let month = '';
+const prefix = 'elroy:ranks:all';
 const local = new Map<string, { chat: number; regulars: number; day: string; last: number }>();
-function period(now: Date) {
-  const id = currentSeasonId(now);
-  if (month !== id) { local.clear(); month = id; }
-  return 'elroy:ranks:' + id;
+// Old monthly boards expired 40 days after their last write. Three calendar
+// months covers every retained board, even across February. Never sum twice.
+const migrate = `
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+for i = 2,3 do
+  if redis.call('EXISTS', KEYS[i]) == 0 then
+    redis.call('ZUNIONSTORE', KEYS[i], 3, KEYS[i+2], KEYS[i+4], KEYS[i+6])
+  end
+end
+redis.call('SET', KEYS[1], '1')
+return 1`;
+let initialized: Promise<unknown> | undefined;
+async function ensureRanks(day: string) {
+  if (!hasRedisStorage()) return;
+  const d = new Date(day);
+  const months = [0,1,2].map(offset => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - offset, 1)).toISOString().slice(0,7));
+  const sources = months.flatMap(month => ['chat','regulars'].map(kind => 'elroy:ranks:' + month + ':' + kind));
+  initialized ??= redisCommand(['EVAL', migrate, 9, prefix + ':imported', prefix + ':chat', prefix + ':regulars', ...sources])
+    .catch(err => { initialized = undefined; throw err; });
+  await initialized;
 }
 
 export async function creditChat(username: string, now = new Date()) {
-  const prefix = period(now);
   const day = transcriptDate(now);
+  await ensureRanks(day);
+  // Keep the same daily set across deployment to prevent duplicate day credit.
+  const legacy = 'elroy:ranks:' + day.slice(0, 7);
   if (hasRedisStorage()) {
     const result = await redisCommand(['EVAL', update, 4, prefix + ':chat', prefix + ':regulars',
-      prefix + ':cooldown:' + username, prefix + ':day:' + day, username]);
+      legacy + ':cooldown:' + username, legacy + ':day:' + day, username]);
     if (Array.isArray(result)) return { chat: Number(result[0]), regulars: Number(result[1]) };
     return;
   }
@@ -46,19 +62,19 @@ export async function creditChat(username: string, now = new Date()) {
 }
 
 export async function getViewerScores(login: string, now = new Date()) {
-  const prefix = period(now);
+  await ensureRanks(transcriptDate(now));
   async function score(category: 'chat' | 'regulars') {
     if (hasRedisStorage()) return Number(await redisCommand(['ZSCORE', prefix + ':' + category, login]));
     return local.get(login)?.[category] ?? 0;
   }
   const [chat, regulars, trivia] = await Promise.all([
-    score('chat'), score('regulars'), seasonPointsFor(login, currentSeasonId(now)),
+    score('chat'), score('regulars'), triviaPointsFor(login),
   ]);
   return { chat, regulars, trivia };
 }
 
 export async function getViewerRanks(): Promise<ViewerRanks> {
-  const prefix = period(new Date());
+  await ensureRanks(transcriptDate());
   async function top(category: 'chat' | 'regulars'): Promise<Leader[]> {
     if (hasRedisStorage()) {
       const rows = await redisCommand(['ZREVRANGE', prefix + ':' + category, 0, 2, 'WITHSCORES']);
@@ -71,6 +87,6 @@ export async function getViewerRanks(): Promise<ViewerRanks> {
     return Array.from(local, ([username, row]) => ({ username, score: row[category] }))
       .sort((a,b) => b.score - a.score || b.username.localeCompare(a.username)).slice(0, 3);
   }
-  const [chat, regulars, season] = await Promise.all([top('chat'), top('regulars'), getTriviaSeasonLeaders()]);
-  return { chat, regulars, trivia: season.leaders.slice(0, 3) };
+  const [chat, regulars, trivia] = await Promise.all([top('chat'), top('regulars'), combinedTriviaLeaders(3)]);
+  return { chat, regulars, trivia };
 }

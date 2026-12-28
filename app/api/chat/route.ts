@@ -5,6 +5,7 @@ import { getElroySystemPrompt } from '@/lib/elroy-system-prompt';
 import { findBlockedLanguage, guardrailFallback } from '@/lib/output-guard';
 import { formatViewerBrief, getUserMemoryProfile } from '@/lib/user-memory';
 import { preferences, preferenceBrief } from '@/lib/crew-preferences';
+import { withEmote } from '@/lib/elroy-emotes';
 
 async function viewerContext(viewer: unknown, viewerId: unknown): Promise<string> {
   if (typeof viewer !== 'string' || !viewer.trim()) return '';
@@ -24,7 +25,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { prompt, viewer, viewerId } = await req.json();
+    const { prompt, viewer, viewerId, casual } = await req.json();
     if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY && !process.env.OPENAI_API_KEY) {
       return Response.json({ error: 'GOOGLE_GENERATIVE_AI_API_KEY missing' }, { status: 500 });
     }
@@ -55,7 +56,8 @@ export async function POST(req: Request) {
     }
 
     return Response.json({
-      text: clampReplyLength(trimmed, MAX_TWITCH_CHAT_CHARS),
+      text: clampReplyLength(!blocked && (casual === true || (viewerId && Math.random() < 0.3))
+        ? await withEmote(trimmed) : trimmed, MAX_TWITCH_CHAT_CHARS),
       guarded: Boolean(blocked),
     });
   } catch (error: unknown) {
