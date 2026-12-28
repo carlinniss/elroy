@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { allowOptionalPost, groupGameLines } from '@/lib/chat-pacing';
 import { attend, challengeAt, crewGoal, hallOfFame, recordActivity, recordBook, recordCasinoRound, recordTriviaMatch, syncShow, weeklyProgress } from '@/lib/recognition';
 import { rivalry } from '@/lib/rivalries';
-import { advanceSongRequests, handleSongRequestAction, songRequestStatus } from '@/lib/song-requests';
+import { advanceSongRequests, emptySongRequestState, handleSongRequestAction, songRequestStatus } from '@/lib/song-requests';
 import { fetchSpotifyNowPlaying, spotifyUserFetch } from '@/lib/spotify';
 
 vi.mock('@/lib/spotify', () => ({ fetchSpotifyNowPlaying: vi.fn(), spotifyUserFetch: vi.fn() }));
@@ -105,7 +105,7 @@ describe('crew features', () => {
     expect((await songRequestStatus(snapshot)).availability).toBe('open');
     const next = { ...snapshot, track: { ...snapshot.track, id: 'second' } };
     await advanceSongRequests(next);
-    expect((await songRequestStatus(next)).votes).toEqual({ skip: 0, keep: 0 });
+    expect((await songRequestStatus(next)).votes).toBeUndefined();
     expect((await songRequestStatus(snapshot)).protectedTrack).toBe(false);
   });
 
@@ -126,6 +126,14 @@ describe('crew features', () => {
     await syncShow(false, 0, false);
     expect((await vote('a')).ok).toBe(false);
     await syncShow(true, now, false);
+    const state = emptySongRequestState();
+    state.pushed = {
+      id: 'request-1', trackId: 'one', uri: 'spotify:track:one', artists: 'Artist', name: 'Song',
+      durationMs: 210000, requestedAt: now - 45000, requestedBy: 'viewer', requestedByDisplay: 'Viewer',
+      pushedAt: now - 35000, queuedByElroy: { show: now, deviceId: 'studio' },
+    };
+    Object.assign(globalThis, { __elroySongRequests: state });
+    await advanceSongRequests(snapshot);
     await handleSongRequestAction({ action: 'hold', username: 'host' });
     expect((await vote('a')).ok).toBe(false);
     const toggle = (enabled: boolean) => handleSongRequestAction({ action: 'toggle', username: 'host', isMod: true, enabled });

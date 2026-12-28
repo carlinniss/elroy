@@ -49,6 +49,8 @@ export type SongRequest = {
   requestedBy: string;
   requestedByDisplay: string;
   requestedAt: number;
+  /** Only a confirmed queue write earns a ballot. Manual matches still earn listener credit. */
+  queuedByElroy?: { show: number; deviceId: string };
   credited?: boolean;
   dedication?: string;
   introduced?: boolean;
@@ -112,7 +114,7 @@ export type SongRequestAction =
 
 export type VoteCount = { skip: number; keep: number };
 type SongVote = {
-  show: number; trackId: string; deviceId: string; startedAt: number;
+  show: number; requestId: string; trackId: string; deviceId: string; startedAt: number;
   choices: Record<string, 'sucks' | 'keep'>; closed?: boolean;
 };
 export type SongRequestResult = { ok: boolean; messages: string[]; votes?: VoteCount };
@@ -511,8 +513,8 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
     else if ((state.pushRetryAt ?? 0) > Date.now()) parts.push('handoffs retrying');
     else parts.push('handoffs ON');
     if (snapshot && protectedNow(state, snapshot)) parts.push('track protected');
-    const voting = snapshot && ballotOpen(state, snapshot) && await activeShowStart();
-    parts.push('voting ' + (voting ? 'ON' : 'OFF'), state.queue.length + ' waiting');
+    const voting = snapshot && voteWindow(state, snapshot, show);
+    parts.push(voting === 'open' ? 'request voting ON' : voting === 'grace' ? 'request voting at 0:30' : 'request voting OFF', state.queue.length + ' waiting');
     if (state.theme) parts.push('theme ' + state.theme);
     if (state.maxMinutes) parts.push(state.maxMinutes + ' min max');
     if (state.limit) parts.push(state.limit + ' per viewer');
@@ -570,6 +572,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
         return { ok: false, messages: ['That song is already in line or playing.'] };
       }
       delete missed.introduced;
+      delete missed.queuedByElroy;
       state.queue.unshift(missed);
       state.priorityId = missed.id;
       delete state.missed;
@@ -789,12 +792,18 @@ function protectedNow(state: SongRequestState, snapshot: SpotifyNowPlayingSnapsh
   return Boolean(track && track.id === snapshot.track?.id && track.deviceId === snapshot.deviceId);
 }
 
-function ballotOpen(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
+function voteWindow(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot, show: number | null) {
   const track = snapshot.track;
-  return state.enabled && !state.held && !protectedNow(state, snapshot) && snapshot.connected && snapshot.playing && snapshot.deviceId
-    && (!state.pinnedDevice || state.pinnedDevice === snapshot.deviceId)
-    && track?.id && track.progressMs != null && track.progressMs >= 30000 && track.durationMs - track.progressMs > 6000
-    && Date.now() - (state.lastSkipAt ?? 0) >= SKIP_DEBOUNCE_MS;
+  const song = state.playing;
+  // Title/artist matching is useful for credit, but cannot authorize skipping a playlist track.
+  if (!show || song?.queuedByElroy?.show !== show || song.queuedByElroy.deviceId !== snapshot.deviceId ||
+      !track?.id || song.trackId !== track.id || !snapshot.connected || !snapshot.playing || !snapshot.deviceId ||
+      !state.enabled || state.held || protectedNow(state, snapshot) ||
+      (state.pinnedDevice && state.pinnedDevice !== snapshot.deviceId) ||
+      track.progressMs == null || track.durationMs <= 36000 || track.durationMs - track.progressMs <= 6000 ||
+      Date.now() - (state.lastSkipAt ?? 0) < SKIP_DEBOUNCE_MS) return 'closed';
+  if (state.vote?.closed && state.vote.requestId === song.id) return 'closed';
+  return track.progressMs < 30000 ? 'grace' : 'open';
 }
 
 function samePlay(vote: Pick<SongVote, 'trackId' | 'deviceId' | 'startedAt'>, snapshot: SpotifyNowPlayingSnapshot) {
@@ -814,19 +823,20 @@ async function castVote(state: SongRequestState, req: Extract<SongRequestAction,
   const show = await activeShowStart();
   if (!show) return ignored;
   const snapshot = await fetchSpotifyNowPlaying();
-  if (!ballotOpen(state, snapshot) || !samePlay(req, snapshot)) return ignored;
-  if (!state.vote || state.vote.show !== show || !samePlay(state.vote, snapshot)) {
-    state.vote = { show, trackId: req.trackId, deviceId: req.deviceId, startedAt: req.startedAt, choices: {} };
+  const song = state.playing;
+  if (!song || voteWindow(state, snapshot, show) !== 'open' || !samePlay(req, snapshot)) return ignored;
+  if (!state.vote || state.vote.show !== show || state.vote.requestId !== song.id || !samePlay(state.vote, snapshot)) {
+    state.vote = { show, requestId: song.id, trackId: req.trackId, deviceId: req.deviceId, startedAt: req.startedAt, choices: {} };
   }
   const vote = state.vote;
   if (vote.closed) return ignored;
   if (vote.choices[login] === req.choice) return { ok: true, messages: [], votes: tally(vote) };
   const choices = { ...vote.choices, [login]: req.choice };
   const votes = tally({ ...vote, choices });
-  function commitVote() {
+  const commitVote = () => {
     vote.choices = choices;
-    if (state.playing && isSameTrack(state.playing, snapshot.track)) rateSong(state, state.playing, show!, login, req.choice);
-  }
+    rateSong(state, song, vote.show, login, req.choice);
+  };
   if (votes.skip < 3 || votes.skip < 2 * votes.keep) {
     commitVote();
     await saveState(state);
@@ -835,7 +845,7 @@ async function castVote(state: SongRequestState, req: Extract<SongRequestAction,
   // A cached poll can still describe the previous song. Recheck immediately before advancing.
   if (!await stillLive(show)) return ignored;
   const fresh = await fetchSpotifyNowPlaying(true);
-  if (!ballotOpen(state, fresh) || !samePlay(vote, fresh) || await activeShowStart() !== show) return ignored;
+  if (voteWindow(state, fresh, show) !== 'open' || !samePlay(vote, fresh) || await activeShowStart() !== show) return ignored;
   commitVote();
   invalidateLine();
   vote.closed = true;
@@ -849,8 +859,9 @@ async function castVote(state: SongRequestState, req: Extract<SongRequestAction,
 export async function songRequestStatus(snapshot: SpotifyNowPlayingSnapshot) {
   const state = await loadState();
   const show = await activeShowStart();
-  const ballot = state.vote && state.vote.show === show && samePlay(state.vote, snapshot) ? state.vote : undefined;
-  const votes = show && ballotOpen(state, snapshot) && !ballot?.closed ? tally(ballot) : undefined;
+  const voting = voteWindow(state, snapshot, show);
+  const ballot = state.vote && state.vote.show === show && state.vote.requestId === state.playing?.id && samePlay(state.vote, snapshot) ? state.vote : undefined;
+  const votes = voting === 'open' ? tally(ballot) : undefined;
   const startedAt = votes ? Date.now() - (snapshot.track?.progressMs ?? 0) : undefined;
   const active = show && snapshot.playing && snapshot.track && (!state.pinnedDevice || snapshot.deviceId === state.pinnedDevice);
   const preview = active && state.enabled && !state.held && snapshot.track &&
@@ -863,7 +874,7 @@ export async function songRequestStatus(snapshot: SpotifyNowPlayingSnapshot) {
     theme: state.theme, dedication: active ? state.playing?.dedication : undefined,
     preview: preview ? upcoming(state).slice(0, 3).map(song => song.name.slice(0, 27)) : undefined,
     spotifyNext: preview ? line?.[0]?.name.slice(0, 48) : undefined,
-    grace: active && state.enabled && !state.held && (snapshot.track?.progressMs ?? Infinity) < 30000,
+    grace: voting === 'grace',
   };
 }
 
@@ -924,6 +935,10 @@ async function tickSongRequests(
   state.queue = fairQueue(state);
   const plan = planSongRequestTick(state, now);
   const next = plan.state;
+  if (next.playing?.queuedByElroy && (next.playing.trackId !== now.track.id || next.playing.queuedByElroy.deviceId !== now.deviceId)) {
+    delete next.playing.queuedByElroy;
+  }
+  if (next.vote && next.vote.requestId !== next.playing?.id) delete next.vote;
   if (next.playing && isSameTrack(next.playing, now.track) && !next.playing.credited) {
     await recordActivity(next.playing.requestedBy, { type: 'songs' }, next.playing.id);
     next.playing.credited = true;
@@ -986,8 +1001,10 @@ async function tickSongRequests(
         invalidateLine();
         const res = await spotifyUserFetch('/me/player/queue?uri=' + encodeURIComponent(push.uri) +
           '&device_id=' + encodeURIComponent(now.deviceId), { method: 'POST' }).catch(() => null);
-        if (res?.ok) accepted = true;
-        else if (res && res.status >= 400 && res.status < 500 && res.status !== 408) {
+        if (res?.ok) {
+          accepted = true;
+          if (next.pushed) next.pushed.queuedByElroy = { show, deviceId: now.deviceId };
+        } else if (res && res.status >= 400 && res.status < 500 && res.status !== 408) {
           restore(Math.max(60000, (Number(res.headers?.get('Retry-After')) || 0) * 1000));
           if (res.status !== 404 && next.lastPushErrorId !== push.id) {
             next.lastPushErrorId = push.id;

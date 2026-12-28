@@ -226,6 +226,76 @@ describe('Spotify handoff safety', () => {
   });
 });
 
+describe('request-only voting', () => {
+  const vote = (username: string, choice: 'sucks' | 'keep' = 'sucks') => act({
+    action: 'vote', username, choice, trackId: current.track.id, deviceId: current.deviceId, startedAt: clock - current.track.progressMs,
+  });
+
+  it('keeps playlist songs protected even with a request locked in, while mods can still skip', async () => {
+    current.track.progressMs = 5000;
+    await request();
+    expect((await songRequestStatus(current)).grace).toBe(false);
+    current.track.progressMs = 165000;
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+    expect((await songRequestStatus(current)).votes).toBeUndefined();
+    expect((await act({ action: 'status', username: 'viewer' })).messages[0]).toContain('request voting OFF');
+    for (const user of ['alice','bob','carl']) expect(await vote(user)).toEqual({ ok: false, messages: [] });
+    expect((await vote('dana', 'keep')).ok).toBe(false);
+    expect((await act({ action: 'skip', username: 'viewer', isMod: false })).ok).toBe(false);
+    expect(posts).toHaveLength(1);
+    expect((await act({ action: 'skip', username: 'host', isMod: true })).ok).toBe(true);
+    expect(posts[1]).toBe('/me/player/next?device_id=studio');
+  });
+
+  it('does not turn a manual song or a track already in Spotify into a skippable request', async () => {
+    await request();
+    queue = [match];
+    await advanceSongRequests(current);
+    current = playing('one', 45000, 'Artist');
+    expect((await advanceSongRequests(current)).requestedBy).toBe('dj');
+    expect((await vote('alice')).ok).toBe(false);
+    match = track('two');
+    await request('two', 'otherdj');
+    current = playing('two', 45000, 'Artist');
+    expect((await advanceSongRequests(current)).requestedBy).toBe('otherdj');
+    expect((await vote('bob')).ok).toBe(false);
+    expect(posts).toHaveLength(0);
+  });
+
+  it('respects the stream device and the host protection override on confirmed requests', async () => {
+    await request();
+    await advanceSongRequests(current);
+    current = playing('one', 45000, 'Artist');
+    await advanceSongRequests(current);
+    expect((await songRequestStatus(current)).votes).toEqual({ keep: 0, skip: 0 });
+    expect((await songRequestStatus({ ...current, deviceId: 'phone' })).votes).toBeUndefined();
+    await act({ action: 'protect', username: 'host' });
+    expect((await songRequestStatus(current)).votes).toBeUndefined();
+    expect((await vote('viewer')).ok).toBe(false);
+  });
+
+  it('rechecks the request at the skip threshold and closes voting on a playlist transition', async () => {
+    await request();
+    await advanceSongRequests(current);
+    current = playing('one', 5000, 'Artist');
+    await advanceSongRequests(current);
+    expect((await songRequestStatus(current)).grace).toBe(true);
+    current.track.progressMs = 45000;
+    expect((await vote('a')).votes?.skip).toBe(1);
+    expect((await vote('b')).votes?.skip).toBe(2);
+    const playlist = playing('playlist', 45000, 'Artist');
+    playlist.track.name = 'one - Remastered';
+    vi.mocked(fetchSpotifyNowPlaying).mockResolvedValueOnce(current).mockResolvedValueOnce(playlist);
+    expect((await vote('c')).ok).toBe(false);
+    current = playlist;
+    await advanceSongRequests(current);
+    expect((await songRequestStatus(current)).votes).toBeUndefined();
+    expect((await vote('c')).ok).toBe(false);
+    expect(posts).toHaveLength(1);
+  });
+});
+
 describe('request controls and recognition', () => {
   it('refunds cooldown, keeps dedications, saves and restores without overwriting', async () => {
     expect((await request()).messages[0]).toContain('under 1 min');

@@ -1957,7 +1957,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       };
       const now = Date.now();
       if (!streamLiveRef.current) return;
-      const ballot = streamLiveRef.current && data.votes && data.deviceId && data.startedAt && data.track
+      const ballot = streamLiveRef.current && data.requestedBy && data.votes && data.deviceId && data.startedAt && data.track
         ? { trackId: data.track.id, deviceId: data.deviceId, startedAt: data.startedAt } : null;
       const previous = ballotRef.current;
       if (!ballot || previous?.trackId !== ballot.trackId || previous.deviceId !== ballot.deviceId ||
@@ -3325,10 +3325,10 @@ function OverlayWidgets({
             <div style={{ fontSize: 14, color: track.availability === 'open' ? '#86EFAC' : '#CBD5E1', marginTop: 3 }}>
               {track.repeatPending && track.availability !== 'off' ? 'Requests waiting for Spotify repeat to turn off' : requestLabels[track.availability]}{track.playlistNext && track.availability !== 'off' && !track.repeatPending ? ' · Playlist next' : ''}{track.theme && track.availability === 'open' ? ' · ' + track.theme.toUpperCase() : ''}
             </div>
-            {track.grace && !track.protectedTrack && track.availability !== 'off' ? <div style={{ color: '#FDE68A', fontSize: 14 }}>Voting opens at 0:30 · !save to bookmark</div> : null}
+            {track.requestedBy && track.grace && !track.protectedTrack && track.availability !== 'off' ? <div style={{ color: '#FDE68A', fontSize: 14 }}>Request voting opens at 0:30 · !save to bookmark</div> : null}
             {track.spotifyNext && <div style={{ fontSize: 14 }}>Spotify next · {track.spotifyNext}</div>}
             {track.preview?.length ? <div style={{ fontSize: 14, color: '#C4B5FD', overflowWrap: 'anywhere' }}>Requests · {track.preview.join(' / ')}</div> : null}
-            {track.votes ? (
+            {track.requestedBy && track.votes ? (
               <div style={{ fontSize: 14, color: '#FDE68A', marginTop: 4 }}>
                 !sucks {track.votes.skip} · !keep {track.votes.keep} · Skip needs 3+ votes &amp; ⅔ support
               </div>
