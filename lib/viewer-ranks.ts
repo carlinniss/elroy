@@ -1,6 +1,7 @@
 import { transcriptDate } from '@/lib/transcript';
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import { combinedTriviaLeaders, triviaPointsFor } from '@/lib/trivia-scores';
+import { isRankingBot, rankingBotCount } from '@/lib/ranking-bots';
 
 export type Leader = { username: string; score: number };
 export type ViewerRanks = Record<'chat' | 'regulars' | 'trivia', Leader[]>;
@@ -43,6 +44,7 @@ async function ensureRanks(day: string) {
 }
 
 export async function creditChat(username: string, now = new Date()) {
+  if (isRankingBot(username)) return;
   const day = transcriptDate(now);
   await ensureRanks(day);
   // Keep the same daily set across deployment to prevent duplicate day credit.
@@ -62,6 +64,7 @@ export async function creditChat(username: string, now = new Date()) {
 }
 
 export async function getViewerScores(login: string, now = new Date()) {
+  if (isRankingBot(login)) return { chat: 0, regulars: 0, trivia: 0 };
   await ensureRanks(transcriptDate(now));
   async function score(category: 'chat' | 'regulars') {
     if (hasRedisStorage()) return Number(await redisCommand(['ZSCORE', prefix + ':' + category, login]));
@@ -77,14 +80,18 @@ export async function getViewerRanks(): Promise<ViewerRanks> {
   await ensureRanks(transcriptDate());
   async function top(category: 'chat' | 'regulars'): Promise<Leader[]> {
     if (hasRedisStorage()) {
-      const rows = await redisCommand(['ZREVRANGE', prefix + ':' + category, 0, 2, 'WITHSCORES']);
+      const rows = await redisCommand(['ZREVRANGE', prefix + ':' + category, 0, 2 + rankingBotCount, 'WITHSCORES']);
       const leaders: Leader[] = [];
       if (Array.isArray(rows)) {
-        for (let i = 0; i < rows.length; i += 2) leaders.push({ username: String(rows[i]), score: Number(rows[i + 1]) });
+        for (let i = 0; i < rows.length && leaders.length < 3; i += 2) {
+          const username = String(rows[i]);
+          if (!isRankingBot(username)) leaders.push({ username, score: Number(rows[i + 1]) });
+        }
       }
       return leaders;
     }
     return Array.from(local, ([username, row]) => ({ username, score: row[category] }))
+      .filter(row => !isRankingBot(row.username))
       .sort((a,b) => b.score - a.score || b.username.localeCompare(a.username)).slice(0, 3);
   }
   const [chat, regulars, trivia] = await Promise.all([top('chat'), top('regulars'), combinedTriviaLeaders(3)]);

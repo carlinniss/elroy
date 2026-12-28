@@ -11,6 +11,7 @@ import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import { fetchSpotifyNowPlaying, spotifyUserFetch, type SpotifyNowPlayingSnapshot } from '@/lib/spotify';
 import { getFollowInfo } from '@/lib/twitch-mod';
 import { SONG_REQUEST_INVITE } from '@/lib/bot-commands';
+import type { SongPickMenu } from '@/lib/song-pick';
 import { matchesVideo, readVideoSong, youtubeVideoId } from '@/lib/youtube-request';
 import { activeShowStart, goldenEligible, recordActivity } from '@/lib/recognition';
 import { isOffensiveUsername } from '@/lib/offensive-username';
@@ -103,7 +104,7 @@ export type SongRequestAction =
   | { action: 'status'; username: string }
   | { action: 'protect'; username: string }
   | { action: 'vote'; username: string; choice: 'sucks' | 'keep'; trackId: string; deviceId: string; startedAt: number }
-  | { action: 'request'; username: string; displayName?: string; role: RequesterRole; query: string }
+  | { action: 'request'; username: string; displayName?: string; role: RequesterRole; query: string; numberReplies?: boolean }
   | { action: 'pin'; username: string }
   | { action: 'unpin'; username: string }
   | { action: 'hold'; username: string }
@@ -121,7 +122,7 @@ type SongVote = {
   show: number; requestId: string; trackId: string; deviceId: string; startedAt: number;
   choices: Record<string, 'sucks' | 'keep'>; closed?: boolean;
 };
-export type SongRequestResult = { ok: boolean; messages: string[]; votes?: VoteCount };
+export type SongRequestResult = { ok: boolean; messages: string[]; votes?: VoteCount; pickMenu?: SongPickMenu };
 
 // ── state ────────────────────────────────────────────────────────────────────
 const globalStore = globalThis as typeof globalThis & { __elroySongRequests?: SongRequestState; __elroyQueueWork?: Promise<void> };
@@ -756,10 +757,16 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
   const dedication = dedicate?.[1] ?? (pick ? pending?.dedication : undefined);
   const track = pick && pending ? pending.tracks[Number(pick[1]) - 1] : await findTrack(query);
   if (track && typeof track === 'object' && 'choices' in track) {
-    state.choices = { ...state.choices, [login]: { expires: Date.now() + 120_000, tracks: track.choices, dedication } };
+    const expires = Date.now() + 120_000;
+    state.choices = { ...state.choices, [login]: { expires, tracks: track.choices, dedication } };
     await saveState(state);
     const labels = track.choices.map((t, i) => (i + 1) + '. ' + t.name?.slice(0, 48) + ' — ' + t.artists?.[0]?.name?.slice(0, 32));
-    return { ok: true, messages: ['@' + display + ' which recording? ' + labels.join(' · ') + '. Type !sr pick 1, replacing 1 with your choice (2 min).'] };
+    const options = labels.length === 2 ? '1 or 2' : '1, 2 or 3';
+    // A running OBS source can still be on the previous client during a live deploy.
+    const hint = req.numberReplies ? 'Reply with ' + options + ' within 2 min. !sr pick 1 also works.'
+      : 'Type !sr pick 1, replacing 1 with your choice (2 min).';
+    return { ok: true, pickMenu: { expires, count: labels.length },
+      messages: ['@' + display + ' which recording? ' + labels.join(' · ') + '. ' + hint] };
   }
   if (track === 'not_connected') return { ok: false, messages: [`@${display} Spotify isn't connected — the streamer can link it in /control.`] };
   if (track && 'status' in track) return { ok: false, messages: [`@${display} Spotify said no — ${spotifyErrorLine(track.status)}`] };

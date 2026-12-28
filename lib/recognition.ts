@@ -5,6 +5,7 @@ import { getBroadcasterLogin } from '@/lib/twitch';
 import { recordMatch } from '@/lib/rivalries';
 import type { FollowAge } from '@/lib/follow-tenure';
 import { safeLabel } from '@/lib/crew-preferences';
+import { isRankingBot } from '@/lib/ranking-bots';
 
 const prefix = 'elroy:recognition:';
 const showKey = prefix + 'show';
@@ -66,7 +67,7 @@ export async function activeShowStart() {
 async function rows(key: string): Promise<Array<[string, Totals]>> {
   const values = hasRedisStorage() ? await redisCommand(['HVALS', key])
     : [...memory].filter(([k]) => k.startsWith(key + '/')).map(([, value]) => value);
-  return Array.isArray(values) ? values.map(value => JSON.parse(String(value))) : [];
+  return Array.isArray(values) ? values.map(value => JSON.parse(String(value))).filter(([name]) => !isRankingBot(name)) : [];
 }
 
 const sessionKey = (start: number) => prefix + 'session:' + start;
@@ -191,7 +192,7 @@ if ARGV[5] ~= '' then redis.call('SET', KEYS[3], '1', 'EX', ARGV[6]) end
 return 1`;
 
 function validViewer(login: string) {
-  return /^[a-z0-9_]{1,25}$/.test(login) && login !== getBroadcasterLogin()
+  return /^[a-z0-9_]{1,25}$/.test(login) && !isRankingBot(login) && login !== getBroadcasterLogin()
     && login !== process.env.TWITCH_BOT_USERNAME?.toLowerCase() && login !== 'ananonymousgifter' && !isOffensiveUsername(login);
 }
 

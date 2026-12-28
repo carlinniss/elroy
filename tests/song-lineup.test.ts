@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { attend, syncShow } from '@/lib/recognition';
+import { songPickReply } from '@/lib/song-pick';
+import { parseChatCommand } from '@/lib/bot-commands';
 import { advanceSongRequests, emptySongRequestState, fairQueue, handleSongRequestAction as act, songRequestStatus, songWinner, type SongRequest, type SongRequestAction } from '@/lib/song-requests';
 import { fetchSpotifyNowPlaying, spotifyUserFetch, type SpotifyNowPlayingSnapshot } from '@/lib/spotify';
 import { fetchStreamViaHelix } from '@/lib/twitch';
@@ -57,6 +59,40 @@ beforeEach(async () => {
   });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+describe('numbered song replies', () => {
+  beforeEach(() => {
+    const original = api.getMockImplementation()!;
+    api.mockImplementation(async (path, opts) => path.startsWith('/search')
+      ? Response.json({ tracks: { items: [track('abc', 'Light', 'Alex'), track('def', 'Light', 'Blair')] } })
+      : original(path, opts));
+  });
+  it('accepts only the requester’s offered number once and preserves dedications', async () => {
+    const offered = await act({ action: 'request', username: 'dj', role: 'vip', query: 'dedicate @friend Light', numberReplies: true });
+    expect(offered.pickMenu).toEqual({ count: 2, expires: Date.now() + 120000 });
+    expect(offered.messages[0]).toContain('Reply with 1 or 2');
+    const menus = new Map([['dj', offered.pickMenu!]]);
+    expect(songPickReply(menus, 'other', '1')).toBeUndefined();
+    for (const m of ['0', '3', '1!', '1 please', '!answer 1']) expect(songPickReply(menus, 'dj', m)).toBeUndefined();
+    const command = songPickReply(menus, 'Dj', ' 1 ')!;
+    expect(command).toBe('!sr pick 1');
+    expect(songPickReply(menus, 'dj', '1')).toBeUndefined();
+    const selected = await request(parseChatCommand(command)!.args.join(' '));
+    expect(selected.messages[0]).toContain('Light — Alex for @friend');
+  });
+  it('keeps the explicit pick command for older overlays', async () => {
+    expect((await request('Light')).messages[0]).toContain('Type !sr pick 1');
+    expect((await request('pick 2')).messages[0]).toContain('Light — Blair');
+  });
+  it('leaves expired replies alone and handles three options independently per viewer', () => {
+    const menu = { count: 3, expires: 200 };
+    const menus = new Map([['a', menu], ['b', menu], ['c', menu]]);
+    expect(songPickReply(menus, 'a', '1', 200)).toBeUndefined();
+    expect(songPickReply(menus, 'b', '2', 199)).toBe('!sr pick 2');
+    expect(songPickReply(menus, 'c', '3', 199)).toBe('!sr pick 3');
+    expect(menus.size).toBe(0);
+  });
+});
 
 describe('YouTube requests', () => {
   const link = 'https://youtu.be/aB1_-345678?si=test';

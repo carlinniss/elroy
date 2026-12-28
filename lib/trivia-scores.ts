@@ -1,6 +1,7 @@
 import { hasRedisStorage, redisCommand, redisPipeline } from '@/lib/redis-rest';
 
 import type { TriviaCategory } from '@/lib/cannabis-trivia';
+import { isRankingBot, rankingBotCount } from '@/lib/ranking-bots';
 
 export type TriviaLeader = {
   username: string;
@@ -49,7 +50,7 @@ function normalizeLogin(username: string) {
 function getMemoryLeaders(category: TriviaCategory, limit = TRIVIA_LEADERBOARD_SIZE): TriviaLeader[] {
   const board = getMemoryScores()[category];
   return [...board.entries()]
-    .filter(([login]) => !SANDBOX_LOGINS.has(login))
+    .filter(([login]) => !SANDBOX_LOGINS.has(login) && !isRankingBot(login))
     .map(([, entry]) => ({ username: entry.username, score: entry.score }))
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score)
@@ -74,13 +75,13 @@ async function getRedisLeaders(
   category: TriviaCategory,
   limit = TRIVIA_LEADERBOARD_SIZE,
 ): Promise<TriviaLeader[]> {
-  const rows = await redisCommand(['ZREVRANGE', SCORE_KEY[category], '0', String(limit * 3), 'WITHSCORES']);
+  const rows = await redisCommand(['ZREVRANGE', SCORE_KEY[category], '0', String(limit + rankingBotCount + SANDBOX_LOGINS.size - 1), 'WITHSCORES']);
   if (!Array.isArray(rows) || rows.length === 0) return [];
 
   const leaders: TriviaLeader[] = [];
   for (let i = 0; i < rows.length; i += 2) {
     const login = String(rows[i] ?? '');
-    if (!login || SANDBOX_LOGINS.has(login.toLowerCase())) continue;
+    if (!login || SANDBOX_LOGINS.has(login.toLowerCase()) || isRankingBot(login)) continue;
 
     const score = Number.parseFloat(String(rows[i + 1] ?? ''));
     if (!Number.isFinite(score) || score <= 0) continue;
@@ -132,7 +133,7 @@ export async function incrementTriviaWin(
   points = 1,
 ): Promise<number> {
   const login = normalizeLogin(username);
-  if (!login) return 0;
+  if (!login || isRankingBot(login)) return 0;
   const safePoints = Math.max(1, Math.floor(points));
 
   if (hasRedisStorage()) {
@@ -239,7 +240,7 @@ export async function combinedTriviaLeaders(limit = 5): Promise<TriviaLeader[]> 
       for (const [login, entry] of board) totals.set(login, (totals.get(login) ?? 0) + entry.score);
     }
   }
-  const top = [...totals].filter(([login, points]) => !SANDBOX_LOGINS.has(login) && points > 0)
+  const top = [...totals].filter(([login, points]) => !SANDBOX_LOGINS.has(login) && !isRankingBot(login) && points > 0)
     .sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).slice(0, limit);
   return Promise.all(top.map(async ([login, score]) => ({
     username: redis ? await getRedisDisplayName(login) ?? login : login, score,

@@ -1,5 +1,6 @@
 import { hasRedisStorage, redisCommand, redisPipeline } from '@/lib/redis-rest';
 import { recordCasinoRound } from '@/lib/recognition';
+import { isRankingBot, rankingBotCount } from '@/lib/ranking-bots';
 
 export const STARTING_CHIPS = 1000;
 export const MAX_SEATS = 5;
@@ -592,7 +593,7 @@ async function playerHasPlayed(login: string): Promise<boolean> {
 }
 
 async function markPlayerPlayed(login: string, displayName: string, chips: number) {
-  if (SANDBOX_LOGINS.has(login)) return;
+  if (SANDBOX_LOGINS.has(login) || isRankingBot(login)) return;
 
   if (hasRedisStorage()) {
     try {
@@ -612,7 +613,7 @@ async function markPlayerPlayed(login: string, displayName: string, chips: numbe
 }
 
 async function syncLeaderboard(login: string, chips: number) {
-  if (SANDBOX_LOGINS.has(login)) return;
+  if (SANDBOX_LOGINS.has(login) || isRankingBot(login)) return;
   if (!(await playerHasPlayed(login))) return;
 
   if (hasRedisStorage()) {
@@ -630,11 +631,11 @@ export async function getBlackjackLeaders(limit = LEADERBOARD_SIZE): Promise<BjL
 
   if (hasRedisStorage()) {
     try {
-      const rows = await redisCommand(['ZREVRANGE', LEADERBOARD_KEY, '0', String(limit * 2), 'WITHSCORES']);
+      const rows = await redisCommand(['ZREVRANGE', LEADERBOARD_KEY, '0', String(limit + rankingBotCount + SANDBOX_LOGINS.size - 1), 'WITHSCORES']);
       if (Array.isArray(rows)) {
         for (let i = 0; i < rows.length; i += 2) {
           const login = String(rows[i]).toLowerCase();
-          if (SANDBOX_LOGINS.has(login)) continue;
+          if (SANDBOX_LOGINS.has(login) || isRankingBot(login)) continue;
           const chips = Number.parseInt(String(rows[i + 1]), 10);
           if (!Number.isFinite(chips)) continue;
           const username = await getDisplayName(login);
@@ -650,7 +651,7 @@ export async function getBlackjackLeaders(limit = LEADERBOARD_SIZE): Promise<BjL
 
   const entries: BjLeader[] = [];
   for (const login of mem().played) {
-    if (SANDBOX_LOGINS.has(login)) continue;
+    if (SANDBOX_LOGINS.has(login) || isRankingBot(login)) continue;
     entries.push({
       username: mem().displayNames.get(login) ?? login,
       chips: mem().chips.get(login) ?? STARTING_CHIPS,

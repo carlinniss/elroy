@@ -1,6 +1,7 @@
 import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import type { SongRequest, SongRequestState } from '@/lib/song-requests';
 import { sameSong, type Play } from '@/lib/song-lineup';
+import { isRankingBot } from '@/lib/ranking-bots';
 
 type Score = { keep: number; skip: number };
 type Rated = Score & { id: string; name: string; artists: string; login: string };
@@ -34,7 +35,7 @@ export function rateSong(state: SongRequestState, song: SongRequest, show: numbe
 
 export function winnerCard(state: SongScores, show?: number | null) {
   if (!state.contest || (show && state.contest.show !== show)) return;
-  const best = state.contest.songs.filter(s => s.keep > s.skip)
+  const best = state.contest.songs.filter(s => !isRankingBot(s.login) && s.keep > s.skip)
     .sort((a,b) => (b.keep - b.skip) - (a.keep - a.skip) || b.keep - a.keep)[0];
   if (!best) return;
   return { username: best.login, title: 'Song of the Stream', detail: best.name + ' — ' + best.artists + ' · ' + best.keep + ' keep / ' + best.skip + ' skip' };
@@ -43,7 +44,7 @@ export function winnerCard(state: SongScores, show?: number | null) {
 export function djStats(state: SongScores, login: string, leaders: boolean) {
   const all = Object.entries(state.djs ?? {});
   if (leaders) {
-    const top = all.filter(([,s]) => s.keep > s.skip)
+    const top = all.filter(([name,s]) => !isRankingBot(name) && s.keep > s.skip)
       .sort(([,a],[,b]) => b.keep - b.skip - (a.keep - a.skip) || b.keep - a.keep).slice(0,5);
     return 'Top DJs by net votes · ' + (top.map(([name,s]) => name + ' +' + (s.keep - s.skip)).join(' · ') || 'No positive scores yet.');
   }

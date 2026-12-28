@@ -38,7 +38,9 @@ import { getBotInstanceId } from '@/lib/bot-instance';
 import { getBuildLabel } from '@/lib/build-version';
 import { formatDirectiveInjection } from '@/lib/live-directives';
 import { createElroyPromptBuilders } from '@/lib/elroy-prompts';
-import type { SongRequestAction, VoteCount } from '@/lib/song-requests';
+import { isRankingBot } from '@/lib/ranking-bots';
+import { songPickReply, type SongPickMenu } from '@/lib/song-pick';
+import type { SongRequestAction, SongRequestResult, VoteCount } from '@/lib/song-requests';
 import { isYouTubeLink } from '@/lib/youtube-request';
 import {
   clampReplyLength,
@@ -60,7 +62,6 @@ const requestLabels = {
 };
 type SongExtras = { playlistNext?: boolean; repeatPending?: boolean; grace?: boolean; theme?: string; dedication?: string; preview?: string[]; spotifyNext?: string };
 type TrackCard = SongExtras & { name: string; artists: string; requestedBy?: string; availability: keyof typeof requestLabels; votes?: VoteCount; protectedTrack?: boolean };
-const rankingBots = new Set(['wizebot', 'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot']);
 
 const BOT_SESSION_HEARTBEAT_MS = 8_000;
 const CONTROL_SECRET_STORAGE_KEY = 'elroy-control-secret';
@@ -129,6 +130,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const ballotRef = useRef<{ trackId: string; deviceId: string; startedAt: number } | null>(null);
   const voteChoices = useRef(new Map<string, string>());
   const lastSongStatus = useRef(0);
+  const songPicks = useRef(new Map<string, SongPickMenu>());
   const songInfoTimes = useRef(new Map<string, number>());
   const pacing = useRef<ChatPacing>({ lastOptional: 0, lastViewer: 0, messages: 0 });
   const gameActiveRef = useRef({ blackjack: true, roulette: true, pick3: true, pick4: true });
@@ -728,7 +730,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       }
       if (command === 'stats' || command === 'spotlight') {
         const login = arg.toLowerCase().replace(/^@/, '');
-        if (!/^[a-z0-9_]{1,25}$/.test(login) || rankingBots.has(login) || isOffensiveUsername(login)) {
+        if (!/^[a-z0-9_]{1,25}$/.test(login) || isRankingBot(login) || isOffensiveUsername(login)) {
           return void sayChat('Try !elroyspotlight @viewer with a Twitch username.');
         }
         const res = await fetch('/api/viewer-ranks?username=' + login, { headers: controlHeaders(), cache: 'no-store' });
@@ -892,6 +894,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         lastHelpAt: lastCommandHelpAtRef.current,
         pacing: pacing.current,
         boardHistory: boardHistory.current,
+        songPicks: [...songPicks.current].filter(([, menu]) => menu.expires > Date.now()),
         savedAt: Date.now(),
         messages: sessionChatRef.current,
       }));
@@ -901,6 +904,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   }, []);
 
   const clearStreamSession = useCallback(() => {
+    songPicks.current.clear();
     sessionChatRef.current = [];
     streamStartedAtRef.current = null;
     twitchStart.current = '';
@@ -925,6 +929,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         lastHelpAt?: number;
         pacing?: ChatPacing;
         boardHistory?: BoardHistory;
+        songPicks?: [string, SongPickMenu][];
         savedAt?: number;
         messages?: Array<{ user: string; text: string; at: number }>;
       };
@@ -950,6 +955,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         lastCommandHelpAtRef.current = parsed.lastHelpAt ?? Date.now();
         if (parsed.pacing) pacing.current = parsed.pacing;
         boardHistory.current = parsed.boardHistory ?? {};
+        songPicks.current = new Map((parsed.songPicks ?? []).filter(([, menu]) => menu.expires > Date.now()));
         sessionChatRef.current = parsed.messages.slice(0, SESSION_CHAT_MAX);
       }
     } catch (e) {
@@ -2788,7 +2794,14 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         headers: controlHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       });
-      const data = await res.json().catch(() => ({})) as { ok?: boolean; messages?: string[]; votes?: VoteCount };
+      const data = await res.json().catch(() => ({})) as Partial<SongRequestResult>;
+      if (data.ok && payload.action === 'request' && streamLiveRef.current) {
+        const login = payload.username.trim().toLowerCase();
+        for (const [name, menu] of songPicks.current) if (menu.expires <= Date.now()) songPicks.current.delete(name);
+        if (data.pickMenu) songPicks.current.set(login, data.pickMenu);
+        else songPicks.current.delete(login);
+        persistStreamSession();
+      }
       if (payload.action === 'vote' && ballotRef.current?.trackId === payload.trackId) {
         if (!data.ok) voteChoices.current.delete(payload.username);
         if (data.messages?.length) ballotRef.current = null;
@@ -2805,7 +2818,11 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       }
       if (data.ok && (payload.action === 'break' || payload.action === 'toggle' || payload.action === 'hold' || payload.action === 'resume' || payload.action === 'pin')) {
         requestsOpenAt.current = 0;
-        if (turnedOff) requestsEnabledAt.current = 0;
+        if (turnedOff) {
+          requestsEnabledAt.current = 0;
+          songPicks.current.clear();
+          persistStreamSession();
+        }
         if (data.messages?.includes(SONG_REQUEST_INVITE)) {
           lastInviteAt.current = Date.now();
           lastCommandHelpAtRef.current = Date.now();
@@ -2818,7 +2835,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     } catch (error) {
       console.warn('Song request failed', error);
     }
-  }, [controlHeaders, pollSpotifyNowPlaying, sayChat]);
+  }, [controlHeaders, persistStreamSession, pollSpotifyNowPlaying, sayChat]);
 
   const announceTriviaSeason = useCallback(async (user: string) => {
     try {
@@ -2981,24 +2998,29 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
       if (isElroyChatSpeaker(t, normalizedUser, normalizedChannel, m)) return;
 
-      if (t.id && t.emotes && !rankingBots.has(normalizedUser) && !m.trimStart().startsWith('!')) {
+      if (t.id && t.emotes && !isRankingBot(normalizedUser) && !m.trimStart().startsWith('!')) {
         const uses = emoteUses(m, t.emotes);
         if (uses.length) void fetch('/api/emotes', { method: 'POST', headers: controlHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ action: 'count', messageId: t.id, uses }) }).catch(() => {});
       }
 
-      if (streamLiveRef.current && !isFullyMuted() && !rankingBots.has(normalizedUser) &&
-          Date.now() - requestsEnabledAt.current <= 20_000 && isYouTubeLink(m)) {
-        m = '!sr ' + m.trim();
+      if (streamLiveRef.current && !isFullyMuted() && !isRankingBot(normalizedUser)) {
+        const pick = songPickReply(songPicks.current, normalizedUser, m);
+        if (pick) {
+          m = pick;
+          persistStreamSession();
+        } else if (Date.now() - requestsEnabledAt.current <= 20_000 && isYouTubeLink(m)) {
+          m = '!sr ' + m.trim();
+        }
       }
       const commandOnly = m.trimStart().startsWith('!');
-      if (streamLiveRef.current && !isBroadcaster && !rankingBots.has(normalizedUser) && !commandOnly && m.trim()) {
+      if (streamLiveRef.current && !isBroadcaster && !isRankingBot(normalizedUser) && !commandOnly && m.trim()) {
         const pace = pacing.current;
         if (Date.now() - pace.lastViewer > CHAT_INTERVAL_MS) pace.messages = 0;
         pace.messages++;
         pace.lastViewer = Date.now();
       }
-      if (t.username && !isBroadcaster && !rankingBots.has(normalizedUser) && m.trim() && (!commandOnly || streamLiveRef.current)) {
+      if (t.username && !isBroadcaster && !isRankingBot(normalizedUser) && m.trim() && (!commandOnly || streamLiveRef.current)) {
         const now = Date.now();
         const creditKey = (streamLiveRef.current ? 'live:' : 'offline:') + (commandOnly ? 'cmd:' : '') + normalizedUser;
         if (now - (lastRankCredit.current.get(creditKey) ?? 0) >= 10_000) {
@@ -3068,7 +3090,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
             if (!isFullyMuted()) void sayChat(board.message);
           }).catch(() => {});
         case 'callme': case 'birthday': case 'favorite': case 'entrance': case 'respect':
-          if (t['user-id'] && !rankingBots.has(normalizedUser)) void preferenceCommand(command.id, normalizedUser, t['user-id'], arg);
+          if (t['user-id'] && !isRankingBot(normalizedUser)) void preferenceCommand(command.id, normalizedUser, t['user-id'], arg);
           return;
         case 'ranks': case 'bounty': return void communityCommand(command.id, arg);
         case 'stats': return void communityCommand('stats', normalizedUser);
@@ -3076,7 +3098,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           return void communityCommand(command.id, normalizedUser, arg);
         case 'sucks': case 'keep': {
           const ballot = ballotRef.current;
-          if (!streamLiveRef.current || !ballot || !t.username || rankingBots.has(normalizedUser)) return;
+          if (!streamLiveRef.current || !ballot || !t.username || isRankingBot(normalizedUser)) return;
           if (voteChoices.current.get(normalizedUser) === command.id) return;
           voteChoices.current.set(normalizedUser, command.id);
           return void postSongRequestAction({ action: 'vote', username: normalizedUser, choice: command.id, ...ballot });
@@ -3134,7 +3156,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
             return void postSongRequestAction({ action: 'toggle', username, isMod, enabled: arg0 === 'on' });
           }
           const role = isMod ? 'mod' : t.badges?.vip ? 'vip' : t.subscriber || t.badges?.subscriber || t.badges?.founder ? 'sub' : 'viewer';
-          return void postSongRequestAction({ action: 'request', username, displayName, role, query: arg });
+          return void postSongRequestAction({ action: 'request', username, displayName, role, query: arg, numberReplies: true });
         }
         case 'queue': return void postSongRequestAction({ action: 'list', username });
         case 'wrongsong': return void postSongRequestAction({ action: 'wrongsong', username, displayName });

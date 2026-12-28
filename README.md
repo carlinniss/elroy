@@ -183,7 +183,7 @@ Example: `!p3bet straight 420 50` · `!p4bet box 1234 25`
 
 ### Stream info & Spotify
 
-Viewers can request a track with `!sr song by artist` or paste a Spotify track link after `!sr`. If several recordings match, the requester has two minutes to reply with `!sr pick 1`, `2`, or `3`. Use `!queue` to see what is playing, what Elroy has already sent to Spotify, and whose turn is coming up.
+Viewers can request a track with `!sr song by artist` or paste a Spotify track link after `!sr`. If several recordings match, the requester has two minutes to reply with just the offered number (`1`, `2`, or `3`). The full `!sr pick 1` command also works. Use `!queue` to see what is playing, what Elroy has already sent to Spotify, and whose turn is coming up.
 
 The host or a mod can type `!sr off` to close viewer requests, pause handoffs and stop skip voting together. `!sr on` restores all three, including after a manual hold. Waiting songs keep their place. Anything already sent to Spotify stays in its queue.
 
@@ -193,7 +193,7 @@ While Spotify is playing on the stream computer, the broadcaster can type `!sr p
 
 ### All-time ranks and daily bounty
 
-Chat points, distinct days in chat and trivia points carry forward indefinitely. Chat and regulars boards import retained scores once. Trivia combines the three permanent category boards. Weekly challenges, daily bounties and stream awards still run on their own schedules.
+Chat points, distinct days in chat and trivia points carry forward indefinitely. Add bot logins to `lib/ranking-bots.ts` to exclude them from new scores and hide previous entries. Chat and regulars boards import retained scores once. Trivia combines the three permanent category boards. Weekly challenges, daily bounties and stream awards still run on their own schedules.
 
 Use `!callme Ace`, `!elroyfavorite artist Prince` or `!elroyfavorite game Tekken` to personalize public greetings. The optional `!birthday MM/DD` command is public. Only share a month and day. After chatting in five streams, use `!entrance vinyl`, `arcade` or `royal`. Replace a saved value with `off` to remove it. Nominate one other chatter per stream with `!respect @viewer`, optionally followed by `welcome`, `help` or `fun`.
 
