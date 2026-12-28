@@ -220,7 +220,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
       { command: '!sr savequeue', audience: 'mod', description: 'Park the waiting line until !sr loadqueue. Restore into an empty line. Songs sent to Spotify stay there.' },
       { command: '!sr block artist <name>', audience: 'mod', description: 'Block an artist or use !sr block song <title> for all songs with that title. Removes matches from waiting and saved lines. Use !sr unblock artist <name>, !sr unblock song <title> or !sr blocked.' },
       { command: '!sr status', description: 'Check rotation, repeat, shuffle, requests, voting and breaks. While requests are active on stream, Elroy turns repeat off before queueing songs.' },
-      { command: '!sr rotation on', audience: 'mod', description: 'On by default. Elroy leaves one Spotify song between viewer requests. Use !sr rotation off for consecutive requests. Songs already in Spotify keep their order.' },
+      { command: '!sr rotation on', audience: 'mod', description: 'On by default. Elroy leaves a Spotify song between requests when available. With no active playlist or queued music, the next request can play directly. With both lines empty, Elroy stays idle. Use !sr rotation off for consecutive requests.' },
       { command: '!sr break 15', audience: 'mod', description: 'Pause requests, handoffs and voting for 1–180 minutes. Previous settings return automatically. Use !sr on or !sr off to override the timer.' },
       { command: '!sr protect', audience: 'mod', description: 'Host only. Block skip votes for the current track while requests stay open.' },
       { id: 'queue', command: '!queue', aliases: ['!songlist', '!sq'], description: 'See what\'s up next (🔒 = already sent to Spotify).' },

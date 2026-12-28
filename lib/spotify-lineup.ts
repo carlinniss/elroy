@@ -62,11 +62,12 @@ export async function clearStreamRepeat(show: number, device: string) {
   return res?.ok ? 15000 : Math.max(60000, (Number(res?.headers.get('Retry-After')) || 0) * 1000);
 }
 
-export async function verifiedLine(show: number, snapshot: SpotifyNowPlayingSnapshot) {
+export async function verifiedLine(show: number, snapshot: SpotifyNowPlayingSnapshot, requireEmpty = false) {
   if (snapshot.repeatState !== 'off' || !snapshot.deviceId || !snapshot.track?.id || !await stillLive(show)) return null;
   const line = await spotifyLine(snapshot, true);
-  if (!line) return null;
+  if (!line || (requireEmpty && line.length)) return null;
   const fresh = await fetchSpotifyNowPlaying(true);
+  if (requireEmpty && fresh.hasContext !== false) return null;
   if (!fresh.playing || fresh.repeatState !== 'off' || fresh.deviceId !== snapshot.deviceId || fresh.track?.id !== snapshot.track.id ||
     fresh.track.progressMs == null || snapshot.track.progressMs == null ||
     Math.abs(fresh.track.progressMs - snapshot.track.progressMs) > 8000 || await activeShowStart() !== show) return null;

@@ -13,7 +13,7 @@ const track = (id: string, name = id, artist = 'Artist') => ({
   id, uri: 'spotify:track:' + id, name, duration_ms: 180000, album: { release_date: '1996' }, artists: [{ name: artist }],
 });
 function playing(id: string, progressMs = 165000, artist = 'Host') {
-  return { connected: true, playing: true, deviceId: 'studio', repeatState: 'off' as SpotifyNowPlayingSnapshot['repeatState'], track: {
+  return { connected: true, playing: true, deviceId: 'studio', hasContext: undefined as boolean | undefined, repeatState: 'off' as SpotifyNowPlayingSnapshot['repeatState'], track: {
     name: id, id, artists: [artist], album: '', releaseYear: null, trackUrl: null, durationMs: 180000, progressMs, isPlaying: true,
   } };
 }
@@ -59,6 +59,74 @@ beforeEach(async () => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
 describe('playlist rotation and repeat', () => {
+  async function standaloneRequest() {
+    await request();
+    await advanceSongRequests(current);
+    current = { ...playing('one', 10000, 'Artist'), hasContext: false };
+    queue = [];
+    await advanceSongRequests(current);
+    match = track('two', 'two', 'Second artist');
+  }
+
+  it('lets a waiting request follow a standalone request when Spotify confirms no next song', async () => {
+    await standaloneRequest();
+    expect((await request('two', 'another')).messages[0]).toContain('~3 min');
+    expect((await songRequestStatus(current)).playlistNext).toBe(false);
+    expect((await info('next')).messages[0]).not.toContain('Playlist turn');
+    await Promise.all([advanceSongRequests(current), advanceSongRequests(current)]);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toContain('two');
+    expect((await info('next')).messages[0]).toContain('Spotify next · two');
+    expect((await act({ action: 'status', username: 'host' })).messages[0]).toContain('rotation ON');
+    current = playing('two', 1200, 'Second artist');
+    expect((await advanceSongRequests(current)).requestedBy).toBe('another');
+  });
+
+  it('does not fill silence, restart a paused song or reuse the previous track', async () => {
+    current = playing('previous', 10000);
+    await standaloneRequest();
+    current.track.progressMs = 179000;
+    await advanceSongRequests(current);
+    expect((await act({ action: 'status', username: 'host' })).messages[0]).toContain('nothing queued next');
+    current.playing = false;
+    await request('two', 'another');
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+    expect(api.mock.calls.some(([path]) => path.includes('/player/play'))).toBe(false);
+  });
+
+  it.each([true, undefined])('preserves the playlist turn for a real or unknown context (%s)', async hasContext => {
+    await standaloneRequest();
+    current.hasContext = hasContext;
+    await request('two', 'another');
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('preserves a manual song that appears between checks of the empty queue', async () => {
+    await standaloneRequest();
+    await request('two', 'another');
+    queue = [track('manual')];
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+    current = playing('manual', 500);
+    queue = [];
+    vi.advanceTimersByTime(6000);
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(2);
+  });
+
+  it('requires a fresh empty queue and no context before making an exception to rotation', async () => {
+    await standaloneRequest();
+    await request('two', 'another');
+    vi.mocked(fetchSpotifyNowPlaying).mockResolvedValueOnce({ ...current, hasContext: true });
+    await advanceSongRequests(current);
+    vi.advanceTimersByTime(6000);
+    api.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+  });
+
   it('alternates by default across reloads, including the playlist turn in both wait estimates', async () => {
     queue = [track('playlist', 'playlist', 'Host')];
     await request();

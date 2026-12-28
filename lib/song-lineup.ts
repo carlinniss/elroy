@@ -67,8 +67,12 @@ export function shuffleWaiting(queue: SongRequest[]) {
 export function upcoming(state: SongRequestState) {
   return state.pushed ? [state.pushed, ...state.queue] : state.queue;
 }
-export function playlistTurn(state: SongRequestState, playback?: SpotifyNowPlayingSnapshot | null) {
+export function emptyPlaybackLine(playback?: Pick<SpotifyNowPlayingSnapshot, 'hasContext'> | null, line?: SpotifyLine | null) {
+  return playback?.hasContext === false && line?.length === 0;
+}
+export function playlistTurn(state: SongRequestState, playback?: SpotifyNowPlayingSnapshot | null, line?: SpotifyLine | null) {
   if (state.rotation === false || !playback?.playing || !playback.track) return false;
+  if (emptyPlaybackLine(playback, line) || (state.pushed && !sameSong(state.pushed, fromTrack(playback.track)))) return false;
   const current = fromTrack(playback.track);
   return Boolean((state.playing && sameSong(state.playing, current)) ||
     (state.pushed && sameSong(state.pushed, current)));
@@ -81,7 +85,7 @@ export function waitLabel(state: SongRequestState, song: SongRequest, playback?:
   if (playback.repeatState !== 'off') return 'waiting for repeat off';
   if (!line) return 'Spotify sync pending';
   let playlistIndex = 0;
-  let needsPlaylist = playlistTurn(state, playback);
+  let needsPlaylist = playlistTurn(state, playback, line);
   if (state.pushed) {
     const index = line.findIndex(item => sameSong(item, state.pushed!));
     if (index < 0) return 'confirming Spotify order';
@@ -107,7 +111,7 @@ export function waitLabel(state: SongRequestState, song: SongRequest, playback?:
     if (!item.durationMs) return 'ETA pending';
     ms += item.durationMs;
     previous.unshift(item);
-    needsPlaylist = state.rotation !== false;
+    needsPlaylist = state.rotation !== false && !(playback.hasContext === false && playlistIndex >= line.length);
   }
   return 'ETA pending';
 }
