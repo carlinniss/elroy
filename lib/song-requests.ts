@@ -11,6 +11,7 @@ import { hasRedisStorage, redisCommand } from '@/lib/redis-rest';
 import { fetchSpotifyNowPlaying, spotifyUserFetch, type SpotifyNowPlayingSnapshot } from '@/lib/spotify';
 import { getFollowInfo } from '@/lib/twitch-mod';
 import { SONG_REQUEST_INVITE } from '@/lib/bot-commands';
+import { matchesVideo, readVideoSong, youtubeVideoId } from '@/lib/youtube-request';
 import { activeShowStart, goldenEligible, recordActivity } from '@/lib/recognition';
 import { isOffensiveUsername } from '@/lib/offensive-username';
 import { artistResting, emptyPlaybackLine, fromTrack, isBlocked, manageLineup, notePlay, playlistTurn, preceding, readyToSend, recentlyPlayed, sameSong, upcoming, waitLabel, type Lineup } from '@/lib/song-lineup';
@@ -376,6 +377,20 @@ async function searchTracks(q: string, market: boolean) {
 }
 
 async function findTrack(query: string): Promise<SpotifyApiTrack | { choices: SpotifyApiTrack[] } | null | 'not_connected' | { status: number }> {
+  if (/youtu(?:be\.com|\.be)\//i.test(query)) {
+    const video = youtubeVideoId(query);
+    const want = video && await readVideoSong(video);
+    if (!want) return null;
+    // Only search Spotify metadata. Never send the supplied URL to Spotify or play the video.
+    for (const search of ['track:' + want.title + ' artist:' + want.artist, want.title + ' ' + want.artist]) {
+      const response = await searchTracks(search, false).catch(() => null);
+      if (!response?.ok) return null;
+      const result = await response.json().catch(() => null) as { tracks?: { items?: SpotifyApiTrack[] } } | null;
+      const match = result?.tracks?.items?.find(item => item?.id && item.uri && item.is_playable !== false && matchesVideo(want, item));
+      if (match) return match;
+    }
+    return null;
+  }
   const id = parseSpotifyTrackRef(query);
   if (id) {
     let res = await spotifyUserFetch(`/tracks/${id}`);
@@ -748,6 +763,9 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
   }
   if (track === 'not_connected') return { ok: false, messages: [`@${display} Spotify isn't connected — the streamer can link it in /control.`] };
   if (track && 'status' in track) return { ok: false, messages: [`@${display} Spotify said no — ${spotifyErrorLine(track.status)}`] };
+  if (!track && /youtu(?:be\.com|\.be)\//i.test(query)) {
+    return { ok: false, messages: ['@' + display + ' I couldn’t confirm that YouTube song on Spotify. Try !sr song title by artist or !sr followed by a Spotify track link.'] };
+  }
   if (!track?.id || !track.uri || !track.name) return { ok: false, messages: [`@${display} couldn't find that on Spotify.`] };
   if (track.is_playable === false) return { ok: false, messages: [`@${display} that track isn't playable here.`] };
   const max = state.maxMinutes ? state.maxMinutes * 60_000 : MAX_DURATION_MS;

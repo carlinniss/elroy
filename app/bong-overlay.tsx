@@ -36,6 +36,7 @@ import { getBuildLabel } from '@/lib/build-version';
 import { formatDirectiveInjection } from '@/lib/live-directives';
 import { createElroyPromptBuilders } from '@/lib/elroy-prompts';
 import type { SongRequestAction, VoteCount } from '@/lib/song-requests';
+import { isYouTubeLink } from '@/lib/youtube-request';
 import {
   clampReplyLength,
   formatChatReplyBody,
@@ -259,6 +260,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const lastCommandHelpAtRef = useRef(0);
   const lastInviteAt = useRef(0);
   const requestsOpenAt = useRef(0);
+  const requestsEnabledAt = useRef(0);
   const commandHelpIndexRef = useRef(0);
   const commandsPageUrlRef = useRef('');
   const spotifyPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -1947,6 +1949,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         track?: SpotifyTrackSnapshot | null;
         reason?: string;
         requestMessages?: string[];
+        requestsOn?: boolean;
         requestedBy?: string | null;
         availability?: keyof typeof requestLabels;
         votes?: VoteCount;
@@ -1966,6 +1969,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       const open = data.connected && data.playing && data.track && data.availability === 'open';
       const reopened = now - requestsOpenAt.current > 30_000;
       requestsOpenAt.current = open ? now : 0;
+      requestsEnabledAt.current = data.requestsOn ? now : 0;
       if (open && streamLiveRef.current && !isFullyMuted() && !data.requestIntro &&
           now - (streamStartedAtRef.current ?? now) >= 30_000 &&
           (!lastInviteAt.current || (reopened && now - lastInviteAt.current >= COMMAND_HELP_INTERVAL_MS)) && optionalPost()) {
@@ -2694,6 +2698,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       }
       if (data.ok && (payload.action === 'break' || payload.action === 'toggle' || payload.action === 'hold' || payload.action === 'resume' || payload.action === 'pin')) {
         requestsOpenAt.current = 0;
+        if (turnedOff) requestsEnabledAt.current = 0;
         if (data.messages?.includes(SONG_REQUEST_INVITE)) {
           lastInviteAt.current = Date.now();
           lastCommandHelpAtRef.current = Date.now();
@@ -2870,6 +2875,10 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
 
       if (isElroyChatSpeaker(t, normalizedUser, normalizedChannel, m)) return;
 
+      if (streamLiveRef.current && !isFullyMuted() && !rankingBots.has(normalizedUser) &&
+          Date.now() - requestsEnabledAt.current <= 20_000 && isYouTubeLink(m)) {
+        m = '!sr ' + m.trim();
+      }
       const commandOnly = m.trimStart().startsWith('!');
       if (streamLiveRef.current && !isBroadcaster && !rankingBots.has(normalizedUser) && !commandOnly && m.trim()) {
         const pace = pacing.current;
@@ -2978,6 +2987,11 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           return void postSongRequestAction({ action: 'info', username: normalizedUser, command: command.id, page: Number(arg) || 1 });
         }
         case 'sr': {
+          if (/youtu(?:be\.com|\.be)\//i.test(arg) && !isMod) {
+            const key = normalizedUser + ':youtube';
+            if (Date.now() - (songInfoTimes.current.get(key) ?? 0) < 10000) return;
+            songInfoTimes.current.set(key, Date.now());
+          }
           const arg0 = command.args[0]?.toLowerCase();
           if (arg0 === 'next' && command.args.length === 1) {
             if (!isMod && Date.now() - (songInfoTimes.current.get('next') ?? 0) < 15000) return;

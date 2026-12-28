@@ -204,6 +204,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         example: '!sr Nuthin but a G Thang · !sr https://open.spotify.com/track/…',
       },
       { command: '!sr next', description: 'Check Spotify’s next three tracks and Elroy’s waiting line. Elroy queues one eligible request as soon as it detects a playlist song. Spotify’s first track plays when you press Next.' },
+      { command: '!sr <YouTube link>', description: 'Send a single YouTube video link while requests are open. Elroy looks up the song on Spotify. If the title or artist is unclear, try !sr song title by artist or a Spotify track link.' },
       { command: '!sr dedicate @viewer song by artist', description: 'Add a dedication to the on-screen song card.' },
       { id: 'mysongs', command: '!mysongs', description: 'See your requests, queue positions and estimated waits. Spotify edits can change timing.' },
       { id: 'save', command: '!save', description: 'Bookmark the current stream song in Elroy.' },

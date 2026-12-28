@@ -56,7 +56,42 @@ beforeEach(async () => {
     throw new Error('Unexpected call');
   });
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+describe('YouTube requests', () => {
+  const link = 'https://youtu.be/aB1_-345678?si=test';
+  it('resolves metadata, keeps dedications and queues the Spotify URI once', async () => {
+    const fetchMeta = vi.fn().mockResolvedValue(Response.json({ title: 'Artist - one (Official Video)' }));
+    vi.stubGlobal('fetch', fetchMeta);
+    const result = await request('dedicate @friend ' + link);
+    expect(result.messages[0]).toContain('one — Artist for @friend');
+    expect(fetchMeta).toHaveBeenCalledTimes(1);
+    expect(fetchMeta.mock.calls[0][0].origin).toBe('https://www.youtube.com');
+    expect(fetchMeta.mock.calls[0][0].pathname).toBe('/oembed');
+    expect(fetchMeta.mock.calls[0][0].searchParams.get('url')).toBe('https://www.youtube.com/watch?v=aB1_-345678');
+    await advanceSongRequests(current);
+    expect(posts).toEqual(['/me/player/queue?uri=spotify%3Atrack%3Aone&device_id=studio']);
+  });
+  it('asks for a correction on a weak match, inaccessible video or invalid link without charging cooldown', async () => {
+    const fetchMeta = vi.fn().mockResolvedValueOnce(Response.json({ title: 'Other - one' }))
+      .mockRejectedValueOnce(new Error('unavailable'));
+    vi.stubGlobal('fetch', fetchMeta);
+    for (const query of [link, link, 'https://youtube.com/watch?v=bad']) {
+      const result = await request(query);
+      expect(result.ok).toBe(false);
+      expect(result.messages[0]).toContain('!sr song title by artist');
+    }
+    expect(fetchMeta).toHaveBeenCalledTimes(2);
+    expect((await info('mysongs')).messages[0]).toContain('No pending');
+    expect((await request('one by Artist')).ok).toBe(true);
+  });
+  it('applies the regular blocklist to a video match', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ title: 'Artist - one' })));
+    await manage('block song one');
+    expect((await request(link)).messages[0]).toContain('blocked');
+    expect(posts).toHaveLength(0);
+  });
+});
 
 describe('playlist rotation and repeat', () => {
   async function standaloneRequest() {
