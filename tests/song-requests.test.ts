@@ -55,10 +55,9 @@ describe('song request helpers', () => {
     expect(TIER_LIMITS.new.cooldownMs).toBeGreaterThan(TIER_LIMITS.regular.cooldownMs);
   });
 
-  it('hands the next request to Spotify only near the end of the current song', () => {
+  it.each([0, 1200, 100_000, 180_000])('hands one request to Spotify at the first eligible poll (%i ms)', progress => {
     const state = { ...emptySongRequestState(), queue: [req(1), req(2)] };
-    expect(planSongRequestTick(state, playing('x', 100_000)).push).toBeNull();
-    const plan = planSongRequestTick(state, playing('x', 180_000), 1000);
+    const plan = planSongRequestTick(state, playing('x', progress), 1000);
     expect(plan.push?.id).toBe('r1');
     expect(plan.state.pushed?.id).toBe('r1');
     expect(plan.state.queue.map((r) => r.id)).toEqual(['r2']);

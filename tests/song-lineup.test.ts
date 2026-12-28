@@ -147,6 +147,40 @@ describe('playlist rotation and repeat', () => {
 });
 
 describe('Spotify handoff safety', () => {
+  it('queues at playlist start, handles an early Next and waits for another playlist turn', async () => {
+    current = playing('playlist', 0);
+    await request();
+    const first = await advanceSongRequests(current, { deliver: false });
+    expect(first.intro).toBeNull();
+    expect(posts).toEqual(['/me/player/queue?uri=spotify%3Atrack%3Aone&device_id=studio']);
+    expect((await info('next')).messages[0]).toContain('Spotify next · one');
+    expect((await act({ action: 'wrongsong', username: 'dj' })).messages[0]).toContain('locked');
+    match = track('two');
+    await request('two', 'otherdj');
+    expect((await advanceSongRequests(current)).intro).toBeNull();
+    queue = [];
+    current = playing('one', 500, 'Artist');
+    const skipped = await advanceSongRequests(current);
+    expect(skipped.requestedBy).toBe('dj');
+    expect(skipped.intro).toBeNull();
+    expect(posts).toHaveLength(1);
+    current = playing('playlist2', 250);
+    await Promise.all([advanceSongRequests(current), advanceSongRequests(current)]);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toContain('two');
+  });
+  it('accepts a mid-song request immediately but saves its intro until the end', async () => {
+    current = playing('host', 75000);
+    await request();
+    await advanceSongRequests(current);
+    expect(posts).toHaveLength(1);
+    expect((await advanceSongRequests(current)).intro).toBeNull();
+    current.track.progressMs = 160000;
+    expect((await advanceSongRequests(current)).intro?.trackId).toBe('one');
+    expect((await advanceSongRequests(current)).intro).toBeNull();
+    expect(posts).toHaveLength(1);
+  });
+
   it('pauses intake, polling and skip offline, preserves waiting songs, resumes once', async () => {
     await request();
     await syncShow(false, 0, false);

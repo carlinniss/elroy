@@ -2,7 +2,7 @@
  * Chat song requests on Spotify (!sr).
  *
  * Spotify's API can add to the queue but can't remove from it, so Elroy keeps his own request
- * line and hands Spotify ONE song at a time, ~25s before the current track ends. Until a song is
+ * line and hands Spotify ONE song at a time on the first eligible playback poll. Until a song is
  * handed over, mods can list and remove it. The handed-over song is "locked in" — !skip it when it plays.
  *
  * Request limits scale with standing in the channel: mods > VIPs > subs > regular followers > new viewers.
@@ -20,7 +20,7 @@ import { clearStreamRepeat, invalidateLine, spotifyLine, stillLive, verifiedLine
 const STATE_KEY = 'elroy:sr:state';
 export const MAX_QUEUE = 20;
 export const MAX_DURATION_MS = 7 * 60_000;
-export const PUSH_WHEN_REMAINING_MS = 25_000;
+const INTRO_WHEN_REMAINING_MS = 25_000;
 const STALE_PUSH_MS = 20 * 60_000;
 const SKIP_DEBOUNCE_MS = 8_000;
 /** Followers of at least this long count as regulars. */
@@ -276,12 +276,12 @@ export function planSongRequestTick(
   let push: SongRequest | null = null;
   // Only the song actually playing consumes a turn. A failed or removed handoff never does.
   if (snapshot.repeatState !== 'off' || (next.rotation !== false && next.playing) || (next.pushRetryAt ?? 0) > now) return { state: next, push: null, messages, verifyPushed };
-  if (next.enabled && !next.held && !next.pushed && next.queue.length && snapshot.playing && current && current.durationMs > 0) {
-    const remaining = current.durationMs - (current.progressMs ?? 0);
-    if (remaining <= PUSH_WHEN_REMAINING_MS && readyToSend(next, next.queue[0])) {
-      push = next.queue.shift()!;
-      next.pushed = { ...push, pushedAt: now, fromTrackId: current.id, fromEndsAt: now + remaining };
-    }
+  // Stage the request as soon as the playlist turn starts, so Spotify's Next can play it.
+  // Keep the intro separate: it should only appear shortly before the expected transition.
+  if (next.enabled && !next.held && !next.pushed && next.queue.length && snapshot.playing &&
+      current?.id && current.durationMs > 0 && current.progressMs != null && readyToSend(next, next.queue[0])) {
+    push = next.queue.shift()!;
+    next.pushed = { ...push, pushedAt: now, fromTrackId: current.id, fromEndsAt: now + current.durationMs - current.progressMs };
   }
   return { state: next, push, messages, verifyPushed };
 }
@@ -668,7 +668,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
     const latest = state.queue.filter(item => item.requestedBy === login).sort((a,b) => b.requestedAt - a.requestedAt)[0];
     const index = state.queue.indexOf(latest);
     if (index < 0) {
-      const locked = state.pushed?.requestedBy === login ? ' Your song is already locked in as next up.' : '';
+      const locked = state.pushed?.requestedBy === login ? ' Your song is already locked in Spotify.' : '';
       return { ok: false, messages: [`@${req.displayName || req.username} you have nothing waiting.${locked}`] };
     }
     const [removed] = state.queue.splice(index, 1);
@@ -776,7 +776,7 @@ async function applySongRequestAction(req: SongRequestAction): Promise<SongReque
   const prefix = golden ? '🌟 Golden priority! ' : '🎶 ';
   const to = dedication ? ' for @' + dedication : '';
   return { ok: true, messages: [prefix + '@' + display + ' added ' + track.name + ' — ' + artists + to + ' (#' + position + ', ' +
-    waitLabel(state, added, playback, line) + '). Wrong one? !wrongsong'] };
+    waitLabel(state, added, playback, line) + '). Use !wrongsong before it locks.'] };
 }
 
 export function requestAvailability(state: SongRequestState, snapshot: SpotifyNowPlayingSnapshot) {
@@ -888,7 +888,7 @@ async function tickSongRequests(
 ): Promise<{
   messages: string[];
   requestedBy: string | null;
-  /** Set when a request was just handed to Spotify — Elroy introduces it before it comes on. */
+  /** A confirmed request is next in Spotify and the current track is nearly over. */
   intro: SongRequest | null;
 }> {
   const state = await loadState();
@@ -961,7 +961,7 @@ async function tickSongRequests(
       delete next.missingSince;
       locked.fromTrackId = now.track.id;
       if (now.repeatState === 'off' && line[0] && sameSong(locked, line[0]) && !locked.introduced && state.enabled && !state.held &&
-          now.track.durationMs - (now.track.progressMs ?? 0) <= PUSH_WHEN_REMAINING_MS) {
+          now.track.durationMs - (now.track.progressMs ?? 0) <= INTRO_WHEN_REMAINING_MS) {
         locked.introduced = true;
         intro = locked;
       }
