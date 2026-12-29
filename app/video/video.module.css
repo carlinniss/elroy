@@ -1,0 +1,24 @@
+.credit {
+  position: fixed;
+  z-index: 1;
+  top: 3.3vh;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: 0.42em;
+  padding: 0.4em 0.85em;
+  border: 0.08em solid #a875ff;
+  border-radius: 2em;
+  background: rgba(12, 6, 24, 0.91);
+  box-shadow: 0 0.15em 0.6em rgba(0, 0, 0, 0.45);
+  font: 600 min(2.85vh, 1.65vw)/1.2 "Segoe UI", Arial, sans-serif;
+  white-space: nowrap;
+  color: #d8c4ff;
+  pointer-events: none;
+}
+
+.credit strong {
+  color: white;
+  font-weight: 800;
+}

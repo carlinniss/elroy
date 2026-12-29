@@ -23,7 +23,7 @@ export type VideoPanel = {
   queue: VideoItem[]; top: VideoScore[];
   current?: { item: VideoItem; run: string; playing: boolean; waiting: boolean; stopping: boolean; fire: number; trash: number; skip: number };
 };
-export type VideoSignal = { run: string; id: string };
+export type VideoSignal = { run: string; id: string; requestedBy?: string };
 export const newVideos = (): VideoState => ({ open: false, sequence: 0, queue: [], top: [] });
 
 export function validDuration(seconds: unknown): seconds is number {

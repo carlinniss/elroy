@@ -8,6 +8,8 @@ import { pauseForVideo, resumeAfterVideo, videoMetadata } from './video-media';
 import { beginVideo, newVideos, scoreVideo, stopVideo, submissionError, videoChat,
   type VideoChat, type VideoPanel, type VideoState } from './video-requests';
 import { youtubeVideoId } from './youtube-request';
+import { isOffensiveUsername } from './offensive-username';
+import type { VideoSignal } from './video-requests';
 
 const key = 'elroy:video:state';
 const store = globalThis as typeof globalThis & { __videoWork?: Promise<void>; __videoState?: string };
@@ -188,6 +190,9 @@ export function videoHeartbeat(input: Heartbeat) {
         return null;
       }
     }
-    return v.stopping ? { close: v.run } : { run: v.run, id: v.item.id };
+    if (v.stopping) return { close: v.run };
+    const signal: VideoSignal = { run: v.run, id: v.item.id };
+    if (!isOffensiveUsername(v.item.user)) signal.requestedBy = v.item.user;
+    return signal;
   });
 }

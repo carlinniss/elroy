@@ -111,6 +111,20 @@ describe('video requests', () => {
     expect((await play()).ok).toBe(false);
     expect(transport).not.toHaveBeenCalled();
   });
+  it('credits the selected requester, clears on end and switches names on the next host pick', async () => {
+    await pending();
+    await chat('vr',link+id2,'bob');
+    await chat('vrvote','1','sam');
+    expect(await beat()).toBeNull();
+    expect((await post({action:'play',number:2,id:id2})).ok).toBe(true);
+    const selected = await beat();
+    expect(selected).toEqual({run:expect.any(String),id:id2,requestedBy:'bob'});
+    expect(await beat('playing',selected.run)).toEqual(selected);
+    expect(await beat('ended',selected.run)).toBeNull();
+    expect(await beat()).toBeNull();
+    expect((await play()).ok).toBe(true);
+    expect(await beat()).toMatchObject({id,requestedBy:'alice'});
+  });
   it('gives one queue vote and one rating per voter, counts three unique skips and never auto-advances', async () => {
     await pending();
     await chat('vr',link+id2,'bob');

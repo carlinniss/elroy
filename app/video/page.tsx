@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { VideoSignal } from '@/lib/video-requests';
+import styles from './video.module.css';
 
 export default function VideoSource() {
   const host = useRef<HTMLDivElement>(null);
+  const [requester, setRequester] = useState<string>();
   useEffect(() => {
     const token = location.hash.slice(1);
     if (!/^[a-f0-9]{64}$/.test(token)) return;
@@ -18,12 +20,14 @@ export default function VideoSource() {
     function clear() {
       frame?.remove();
       frame = undefined;
+      setRequester(undefined);
     }
     function receive(e: MessageEvent) {
       if (!frame || e.origin !== location.origin || e.source !== frame.contentWindow ||
           e.data?.channel !== 'elroy-video' || e.data.id !== current?.id) return;
       event = e.data.event === 'playing' ? 'playing' : e.data.event === 'ended' ? 'ended' : 'failed';
-      if (event !== 'playing') clear();
+      if (event === 'playing') setRequester(current?.requestedBy);
+      else clear();
       void poll();
     }
     async function poll() {
@@ -80,5 +84,11 @@ export default function VideoSource() {
       clear();
     };
   }, []);
-  return <div ref={host} />;
+  return <>
+    <div ref={host} />
+    {requester && <div className={styles.credit}>
+      <span>Requested by</span>
+      <strong>@{requester}</strong>
+    </div>}
+  </>;
 }
