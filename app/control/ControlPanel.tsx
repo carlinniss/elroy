@@ -4,10 +4,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { DirectiveKind, LiveDirective } from '@/lib/live-directives';
 import type { BotControlsSnapshot } from '@/lib/bot-controls';
 import { BOT_COMMAND_SECTIONS } from '@/lib/bot-commands';
+import { VideoPanel } from './VideoPanel';
 
 const SECRET_STORAGE_KEY = 'elroy-control-secret';
 
-type TabId = 'prompts' | 'bot' | 'spotify' | 'setup';
+type TabId = 'prompts' | 'bot' | 'spotify' | 'videos' | 'setup';
 
 type DirectiveSnapshot = {
   sticky: LiveDirective[];
@@ -445,6 +446,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
           { id: 'prompts' as const, label: 'Prompts', badge: queueCount || undefined },
           { id: 'bot' as const, label: 'Bot' },
           { id: 'spotify' as const, label: 'Spotify', badge: spotifyStatus?.connected ? '●' : undefined },
+          { id: 'videos' as const, label: 'Videos' },
           { id: 'setup' as const, label: 'Setup' },
         ]).map((item) => (
           <button
@@ -743,6 +745,8 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
         </>
       )}
 
+      {tab === 'videos' && savedSecret && <VideoPanel secret={savedSecret} />}
+
       {tab === 'spotify' && (
         <section style={panelStyle}>
           <h2 style={headingStyle}>Now playing</h2>
@@ -879,6 +883,7 @@ const bannerStyle: React.CSSProperties = {
 
 const tabRowStyle: React.CSSProperties = {
   display: 'flex',
+  flexWrap: 'wrap',
   gap: '8px',
   marginBottom: '16px',
   position: 'sticky',

@@ -5,6 +5,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  * id here without a handler (or a handler without a docs entry) is a compile error.
  */
 export type BotCommandId =
+  | 'vr' | 'vrqueue' | 'vrvote' | 'vrremove' | 'vrtop' | 'vskip' | 'fire' | 'trash'
   | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'spotlight'
   | 'callme' | 'birthday' | 'favorite' | 'entrance' | 'respect' | 'emotes'
   | 'trivia' | 'leaderboard' | 'answer' | 'records'
@@ -196,6 +197,21 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
         aliases: ['!nowplaying', '!song'],
         description: 'Elroy reacts to the current Spotify track (when connected).',
       },
+    ],
+  },
+  {
+    id: 'videos',
+    title: 'Video requests (YouTube)',
+    summary: 'The host previews and approves videos privately, then chooses when to play each one. Votes never start playback.',
+    commands: [
+      { id: 'vr', command: '!vr', description: 'Submit one YouTube link for review. Five minutes max, one waiting video each. Mods can open or close submissions with !vr on or !vr off.', example: '!vr <YouTube link>' },
+      { id: 'vrqueue', command: '!vrqueue', description: 'Show approved videos and vote counts. Add a page number for more.' },
+      { id: 'vrvote', command: '!vrvote', description: 'Vote for an approved video by number. Voting again moves your vote.', example: '!vrvote 2' },
+      { id: 'vrremove', command: '!vrremove', description: 'Withdraw your waiting video.' },
+      { id: 'vskip', command: '!vskip', description: 'Three different viewers can stop the current video.' },
+      { id: 'fire', command: '!fire', description: 'Give the playing video a thumbs up.' },
+      { id: 'trash', command: '!trash', description: 'Vote down the playing video. Your latest rating counts.' },
+      { id: 'vrtop', command: '!vrtop', description: 'See the three top-rated videos and who submitted them.' },
     ],
   },
   {

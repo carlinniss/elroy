@@ -274,6 +274,17 @@ Chat: `!np`, `!nowplaying`, or `!song` for an on-demand take.
 
 ---
 
+## YouTube video requests
+
+1. In the private control panel, go to **Videos → Copy OBS source URL**. Add that URL to a separate, visible OBS Browser Source at 1280 × 720. Keep the existing Elroy overlay running. The video source stays transparent between picks. Keep its URL private.
+2. Open submissions in the panel or with `!vr on`. They start closed. The host and mods can use `!vr off` to close intake while retaining the queue. Invitations share the normal chat pacing.
+3. Viewers send `!vr <YouTube link>` in Twitch chat while live. The link itself is public. Each viewer can have one waiting video and can withdraw it with `!vrremove`. A bare YouTube link still follows the existing Spotify request rules.
+4. **Preview privately** starts muted. Keep the panel and any preview audio outside the OBS capture. A playable preview of up to five minutes unlocks **Approve**. Reject anything you haven't cleared for your stream. The VPS can use YouTube oEmbed with no key. An optional server-only `YOUTUBE_DATA_API_KEY` enables extra submission checks for duration, age restrictions, live broadcasts and embedding. Without it, some ineligible submissions can reach private review.
+5. Viewers can see approved picks with `!vrqueue` and move their vote with `!vrvote 2`. The number is the submission ID. Votes sort the list. Only **Play on stream** in the private panel starts a video. The stream and video source must both be active.
+6. Rate with `!fire` or `!trash`. Three distinct `!vskip` votes or **Stop video** ends the pick. No next video starts automatically. `!vrtop` credits the submitters of the highest net-rated videos.
+
+Elroy holds song handoffs and pauses active Spotify playback for the video. After the player clears, it attempts to resume only the track and device it paused, provided the position still matches. A failed start returns the video for review. If OBS loses its connection, the source clears and the listener checks for recovery.
+
 ## OBS setup
 
 1. Add a **Browser Source**.

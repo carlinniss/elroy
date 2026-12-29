@@ -3,6 +3,7 @@ import { advanceSongRequests, handleSongRequestAction, type SongRequestAction } 
 import { fetchSpotifyNowPlaying } from '@/lib/spotify';
 import { recordSongPlay } from '@/lib/song-history';
 import { activeShowStart } from '@/lib/recognition';
+import { videoWatchdog } from '@/lib/video-session';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,6 +13,7 @@ export async function GET(request: Request) {
     return Response.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
   }
   try {
+    await videoWatchdog();
     if (!await activeShowStart()) return Response.json({ ok: true, paused: true });
     const snapshot = await fetchSpotifyNowPlaying();
     if (!snapshot.connected) return Response.json({ ok: true });

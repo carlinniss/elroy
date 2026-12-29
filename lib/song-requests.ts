@@ -14,6 +14,7 @@ import { SONG_REQUEST_INVITE } from '@/lib/bot-commands';
 import type { SongPickMenu } from '@/lib/song-pick';
 import { matchesVideo, readVideoSong, youtubeVideoId } from '@/lib/youtube-request';
 import { activeShowStart, goldenEligible, recordActivity } from '@/lib/recognition';
+import { videoActive } from '@/lib/video-session';
 import { isOffensiveUsername } from '@/lib/offensive-username';
 import { artistResting, emptyPlaybackLine, fromTrack, isBlocked, manageLineup, notePlay, playlistTurn, preceding, readyToSend, recentlyPlayed, sameSong, upcoming, waitLabel, type Lineup } from '@/lib/song-lineup';
 import { bookmarks, djStats, rateSong, winnerCard, type SongScores } from '@/lib/song-community';
@@ -446,7 +447,7 @@ function spotifyErrorLine(status: number) {
 
 // ── actions ──────────────────────────────────────────────────────────────────
 // The app serves both the overlay and worker. Serialize their read/modify/write operations.
-function withQueue<T>(operation: () => Promise<T>): Promise<T> {
+export function withQueue<T>(operation: () => Promise<T>): Promise<T> {
   const result = (globalStore.__elroyQueueWork ?? Promise.resolve()).then(operation);
   globalStore.__elroyQueueWork = result.then(() => {}, () => {});
   return result;
@@ -501,6 +502,9 @@ async function songInfo(state: SongRequestState, req: Extract<SongRequestAction,
 }
 
 async function applySongRequestAction(req: SongRequestAction): Promise<SongRequestResult> {
+  if ((req.action === 'skip' || req.action === 'vote') && await videoActive()) {
+    return { ok: false, messages: req.action === 'vote' ? [] : ['Spotify is on hold for a video. Use !vskip to vote.'] };
+  }
   const login = req.username.trim().toLowerCase();
   const state = await loadState();
   if (req.action === 'info') return songInfo(state, req, login);
@@ -977,7 +981,7 @@ async function tickSongRequests(
   const state = await loadState();
   const idle = { messages: [], requestedBy: null, intro: null };
   const show = await activeShowStart();
-  if (!show) return idle;
+  if (!show || await videoActive()) return idle;
   const now = snapshot ?? await fetchSpotifyNowPlaying();
   if (!now.connected || !now.deviceId || !now.track || (state.pinnedDevice && state.pinnedDevice !== now.deviceId)) return idle;
   if (!now.playing) {

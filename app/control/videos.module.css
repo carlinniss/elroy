@@ -1,0 +1,26 @@
+.panel { display:grid; gap:14px; font-size:14px; overflow-wrap:anywhere }
+.panel section { background:#0e0919cf; border:1px solid #493065; padding:16px; border-radius:16px; min-width:0 }
+.panel h2 { font-size:17px; font-weight:650; margin:0 }
+.panel p { color:#c7bbda; line-height:1.5; margin:6px 0 0 }
+.panel small { color:#caa8ff; font-size:12px; font-weight:600; letter-spacing:.025em }
+.panel article { border-top:1px solid #ffffff20; margin-top:14px; padding-top:14px }
+.panel button { border:1px solid #ffffff26; border-radius:9px; color:white; background:#ffffff12; cursor:pointer; padding:10px 13px; font:inherit; font-weight:600 }
+.panel button:disabled { opacity:.45; cursor:not-allowed }
+.panel button:enabled:hover { filter:brightness(1.2); border-color:#bda3ef }
+button.primary { background:#7534d5 }
+button.live { color:#092622; background:#60e5c6 }
+button.stop { background:#b12f52 }
+.panel [role=alert] { color:#ffb4c1 }
+.panel .now { position:sticky; top:68px; z-index:1; background:#29152d; border-color:#fa6e96 }
+.now h2 { margin:6px 0 }
+.row,.actions,.setup { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+.actions { justify-content:flex-start; gap:8px; margin-top:12px }
+.setup { padding:12px 0 5px; margin-top:14px; border-top:1px solid #ffffff20 }
+.info { flex:1; min-width:130px }
+.info strong { display:block; margin-top:4px; line-height:1.4 }
+.thumb { flex:0 0 26%; position:relative }
+.thumb img,.preview iframe { width:100%; aspect-ratio:16/9; display:block; border:none; border-radius:8px; background:black }
+.thumb span { position:absolute; bottom:5px; right:5px; background:#000c; padding:2px 5px; font-size:12px; border-radius:4px }
+.preview { margin:12px 0 }
+.preview iframe { margin-top:6px; min-height:200px }
+@media(max-width:440px) { .panel .now { top:110px } .panel button { padding:10px; font-size:13px } }

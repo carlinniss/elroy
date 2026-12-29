@@ -1,0 +1,191 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GET, POST } from '@/app/api/videos/route';
+import { parseChatCommand } from '@/lib/bot-commands';
+import { activeShowStart } from '@/lib/recognition';
+import { fetchSpotifyNowPlaying, spotifyUserFetch } from '@/lib/spotify';
+import { videoMetadata } from '@/lib/video-media';
+import { videoWatchdog } from '@/lib/video-session';
+import { handleSongRequestAction, advanceSongRequests } from '@/lib/song-requests';
+
+vi.mock('@/lib/recognition', () => ({ activeShowStart: vi.fn() }));
+vi.mock('@/lib/spotify', () => ({ fetchSpotifyNowPlaying:vi.fn(), spotifyUserFetch:vi.fn() }));
+vi.mock('@/lib/redis-rest', () => ({ hasRedisStorage:() => false }));
+
+const host = 'test-only';
+const id = 'abcdef12345';
+const id2 = 'abcdef12346';
+const link = 'https://youtu.be/';
+const source = '12345678-1234-1234-1234-123456789abc';
+const access = (token:string) => ({ Authorization:'Bearer ' + token, 'Content-Type':'application/json' });
+const url = 'http://localhost/api/videos';
+const post = (data:object, token = host) => POST(new Request(url, { method:'POST', headers:access(token), body:JSON.stringify(data) }));
+const panel = async () => (await GET(new Request(url,{ headers:access(host) }))).json();
+const chat = async (command:string, arg = '', username = 'alice', mod = false) =>
+  (await (await post({action:'chat', command, arg, username, mod})).json()).message;
+const beat = async (event?:string, run?:string, client=source) =>
+  (await post({action:'heartbeat', event, run, source:client},(await panel()).token)).json();
+const approve = (number=1, video=id, seconds=120) => post({action:'approve',number,id:video,seconds});
+const play = () => post({action:'play',number:1,id});
+const transport = vi.mocked(spotifyUserFetch);
+const player = vi.mocked(fetchSpotifyNowPlaying);
+function snapshot(playing:boolean, track='song', pos=45123) {
+  return { playing, deviceId:'desktop', connected:true, track:{id:track, progressMs:pos,isPlaying:playing, name:'Song',
+    artists:['Artist'],album:'Album',durationMs:180000,trackUrl:null,releaseYear:null} };
+}
+async function pending() {
+  await chat('vr','on','host',true);
+  await chat('vr', link + id);
+}
+async function start() {
+  await pending();
+  await beat();
+  expect((await approve()).ok).toBe(true);
+  expect((await play()).ok).toBe(true);
+  const signal = await beat();
+  await beat('playing',signal.run);
+  return signal.run;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubEnv('ELROY_CONTROL_SECRET',host);
+  vi.stubEnv('YOUTUBE_DATA_API_KEY','');
+  vi.stubEnv('YOUTUBE_API_KEY','');
+  Object.assign(globalThis,{ __videoState:undefined, __videoWork:undefined });
+  vi.mocked(activeShowStart).mockResolvedValue(10);
+  vi.stubGlobal('fetch',vi.fn(async () => Response.json({title:'Private title', author_name:'Creator'})));
+  player.mockResolvedValue(snapshot(false));
+  transport.mockResolvedValue(new Response(null,{status:204}));
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
+
+describe('video requests', () => {
+  it('registers all chat commands without exposing an approve or play command', () => {
+    for (const name of ['vr','vrqueue','vrvote','vrremove','vskip','fire','trash','vrtop'])
+      expect(parseChatCommand('!' + name)?.id).toBe(name);
+    expect(parseChatCommand('!vrplay')).toBeNull();
+    expect(parseChatCommand('!vrapprove')).toBeNull();
+  });
+  it('requires control auth and limits OBS to the current run', async () => {
+    const {token} = await panel();
+    expect(token).not.toBe(host);
+    for (const value of ['',token]) {
+      expect((await GET(new Request(url,{headers:access(value)}))).status).toBe(401);
+      for (const action of ['open','approve','play','stop','chat'])
+        expect((await post({action,number:1,id},value)).status).toBe(401);
+    }
+    vi.stubEnv('ELROY_CONTROL_SECRET','');
+    expect((await post({action:'open'})).status).toBe(401);
+  });
+  it('keeps submissions private, enforces limits, and blocks duplicate or fake links', async () => {
+    await chat('vr','on');
+    expect(await chat('vr',link+id)).toContain('closed');
+    await chat('vr','on','mod',true);
+    expect(await chat('vr','https://youtube.com.fake/watch?v='+id)).toContain('one YouTube');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await chat('vr', link+id)).toContain('private review');
+    expect(await chat('vr', link+id2)).toContain('waiting');
+    expect(await chat('vr', link+id,'bob')).toContain('already');
+    expect(await chat('vrqueue')).not.toContain('Private title');
+    expect(await chat('vrvote','1')).toContain('approved');
+    expect(await chat('vr','approve 1','host',true)).toContain('one YouTube');
+    expect(await beat()).toBeNull();
+    await chat('vrremove','','bob');
+    expect((await panel()).queue).toHaveLength(1);
+    await chat('vrremove');
+    expect((await panel()).queue).toHaveLength(0);
+    expect((await approve()).ok).toBe(false);
+  });
+  it('never plays on submission, approval, votes, incorrect ID or stale controls', async () => {
+    await pending();
+    expect((await play()).ok).toBe(false);
+    await beat();
+    expect((await play()).ok).toBe(false);
+    for (const n of [0,-1,301]) expect((await approve(1,id,n)).ok).toBe(false);
+    expect((await approve(1,id2)).ok).toBe(false);
+    await approve(1,id,300);
+    await chat('vrvote','1','bob');
+    expect(await beat()).toBeNull();
+    expect((await post({action:'play',number:1,id:id2})).ok).toBe(false);
+    vi.mocked(activeShowStart).mockResolvedValueOnce(null);
+    expect((await play()).ok).toBe(false);
+    vi.advanceTimersByTime(7000);
+    expect((await play()).ok).toBe(false);
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it('gives one queue vote and one rating per voter, counts three unique skips and never auto-advances', async () => {
+    await pending();
+    await chat('vr',link+id2,'bob');
+    await approve();
+    await approve(2,id2);
+    await chat('vrvote','1','sam');
+    await chat('vrvote','#2','sam');
+    expect((await panel()).queue.map((q:any)=>q.votes.length)).toEqual([0,1]);
+    expect(await chat('vrqueue')).toMatch(/#2.*#1/);
+    await beat();
+    await play();
+    const {run} = await beat();
+    expect(await beat('playing',run,source.replace('1','2'))).toBeNull();
+    await beat('playing',run);
+    expect((await post({action:'stop',run:'other'})).ok).toBe(false);
+    for (const command of ['trash','fire','fire']) await chat(command,'','sam');
+    for (const user of ['sam','sam','taylor','sery_bot']) await chat('vskip','',user);
+    expect((await panel()).current).toMatchObject({fire:1,trash:0,skip:2,stopping:false});
+    await chat('vskip','','jules');
+    expect(await beat()).toEqual({close:run});
+    expect(await beat('closed',run)).toBeNull();
+    expect(await beat()).toBeNull();
+    expect((await panel()).queue[0].approved).toBe(true);
+    expect(await chat('vrtop')).toContain('@alice');
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it('pauses and resumes the same Spotify session in place only after the screen is blank', async () => {
+    player.mockResolvedValueOnce(snapshot(true));
+    const run = await start();
+    expect(transport).toHaveBeenCalledWith('/me/player/pause?device_id=desktop',expect.objectContaining({method:'PUT'}));
+    expect((await handleSongRequestAction({action:'skip',username:'host',isMod:true})).ok).toBe(false);
+    expect((await advanceSongRequests()).messages).toEqual([]);
+    await post({action:'stop',run});
+    expect(transport).toHaveBeenCalledTimes(1);
+    await beat('closed',run);
+    await beat('closed',run);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(transport.mock.calls[1][0]).toBe('/me/player/play?device_id=desktop');
+    expect(transport.mock.calls[1][1]?.body).toBeUndefined();
+  });
+  it('respects manual changes and clears a disconnected player', async () => {
+    player.mockResolvedValueOnce(snapshot(true)).mockResolvedValue(snapshot(false,'changed'));
+    await start();
+    vi.advanceTimersByTime(11000);
+    await videoWatchdog();
+    expect((await panel()).current).toBeUndefined();
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+  it('returns blocked videos to review and requires approval again', async () => {
+    await pending(); await beat(); await approve();
+    player.mockResolvedValueOnce(snapshot(true));
+    transport.mockResolvedValueOnce(new Response(null,{status:403}));
+    expect((await play()).ok).toBe(false);
+    expect(await beat()).toBeNull();
+    await play();
+    const {run} = await beat();
+    await beat('failed',run);
+    expect((await panel()).queue[0].approved).toBe(false);
+    expect((await play()).ok).toBe(false);
+  });
+  it('rejects inaccessible videos and checks age, length, embedding and live status with metadata', async () => {
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response(null,{status:403})));
+    expect(await videoMetadata(id)).toBeNull();
+    vi.stubEnv('YOUTUBE_DATA_API_KEY','fake');
+    const entry = { id, snippet:{title:'Title',channelTitle:'A',liveBroadcastContent:'none'},
+      status:{uploadStatus:'processed',embeddable:true},contentDetails:{duration:'PT5M'} };
+    for (const extra of [{status:{...entry.status,embeddable:false}},{contentDetails:{duration:'PT5M1S'}},
+        {contentDetails:{duration:'PT3M',contentRating:{ytRating:'ytAgeRestricted'}}},
+        {snippet:{...entry.snippet,liveBroadcastContent:'live'}}]) {
+      vi.stubGlobal('fetch',vi.fn(async()=>Response.json({items:[{...entry,...extra}]})));
+      expect(await videoMetadata(id)).toBeNull();
+    }
+    vi.stubGlobal('fetch',vi.fn(async()=>Response.json({items:[entry]})));
+    expect(await videoMetadata(id)).toEqual({title:'Title',author:'A'});
+  });
+});

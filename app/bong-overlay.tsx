@@ -39,6 +39,7 @@ import { getBuildLabel } from '@/lib/build-version';
 import { formatDirectiveInjection } from '@/lib/live-directives';
 import { createElroyPromptBuilders } from '@/lib/elroy-prompts';
 import { isRankingBot } from '@/lib/ranking-bots';
+import { VIDEO_INVITE } from '@/lib/video-requests';
 import { songPickReply, type SongPickMenu } from '@/lib/song-pick';
 import type { SongRequestAction, SongRequestResult, VoteCount } from '@/lib/song-requests';
 import { isYouTubeLink } from '@/lib/youtube-request';
@@ -132,6 +133,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const lastSongStatus = useRef(0);
   const songPicks = useRef(new Map<string, SongPickMenu>());
   const songInfoTimes = useRef(new Map<string, number>());
+  const videoStatus = useRef({ open: false, at: 0, invited: 0, announced: '' });
   const pacing = useRef<ChatPacing>({ lastOptional: 0, lastViewer: 0, messages: 0 });
   const gameActiveRef = useRef({ blackjack: true, roulette: true, pick3: true, pick4: true });
   const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
@@ -625,6 +627,25 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     const last = recentElroyOutboundRef.current.at(-1)?.at ?? 0;
     return allowOptionalPost(pacing.current, Date.now(), last, playing, minimumMessages);
   }, []);
+
+  useEffect(() => {
+    if (!isActive) return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (stopped || !streamLiveRef.current || isFullyMuted()) return;
+      const status = await fetch('/api/videos?chat', { headers: controlHeaders(), cache:'no-store', signal: AbortSignal.timeout(5000) })
+        .then(r => r.ok ? r.json() : null).catch(() => null);
+      if (stopped || !status || !streamLiveRef.current || isFullyMuted()) return;
+      const state = videoStatus.current;
+      state.open = status.open;
+      state.at = Date.now();
+      if (status.run && state.announced !== status.run && optionalPost(1)) {
+        state.announced = status.run;
+        void sayChat('🎬 Watching @' + status.user + '’s pick! Rate it with !fire or !trash. Three !vskip votes end the video.');
+      }
+    }, 6000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [isActive, controlHeaders, optionalPost, sayChat]);
 
   const recognition = useCallback(async (body: Record<string, unknown>) => {
     const res = await fetch('/api/recognition', {
@@ -2390,6 +2411,12 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const announceCommandHelp = useCallback(() => {
     if (!streamLiveRef.current || isFullyMuted()) return;
     const now = Date.now();
+    const videos = videoStatus.current;
+    if (videos.open && now - videos.at < 15000 && now - videos.invited >= 4 * COMMAND_HELP_INTERVAL_MS) {
+      videos.invited = now;
+      void sayChat(VIDEO_INVITE);
+      return;
+    }
     if (now - requestsOpenAt.current <= 20_000 && now - lastInviteAt.current >= 3 * COMMAND_HELP_INTERVAL_MS) {
       lastInviteAt.current = now;
       void sayChat(SONG_REQUEST_INVITE);
@@ -3083,6 +3110,23 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       const arg = command.args.join(' ');
 
       switch (command.id) {
+        case 'vr': case 'vrqueue': case 'vrvote': case 'vrremove': case 'vskip': case 'fire': case 'trash': case 'vrtop': {
+          if (!t.username || isRankingBot(normalizedUser)) return;
+          const publicList = command.id === 'vrqueue' || command.id === 'vrtop';
+          const key = publicList ? command.id : command.id + ':' + normalizedUser;
+          const now = Date.now();
+          for (const [k, at] of songInfoTimes.current) if (now - at > 20000) songInfoTimes.current.delete(k);
+          if (!isMod && now - (songInfoTimes.current.get(key) ?? 0) < (publicList ? 15000 : 3000)) return;
+          songInfoTimes.current.set(key, now);
+          void fetch('/api/videos', { method:'POST', headers: controlHeaders({ 'Content-Type':'application/json' }),
+            body: JSON.stringify({ action:'chat', command:command.id, username:normalizedUser, mod:isMod, arg }) })
+            .then(r => r.ok ? r.json() : null).then(result => {
+              if (!result?.message || isFullyMuted() || clientRef.current !== client) return;
+              if (result.message === VIDEO_INVITE) videoStatus.current.invited = Date.now();
+              void sayChat(result.message);
+            }).catch(() => {});
+          return;
+        }
         case 'emotes':
           if (Date.now() - lastEmoteCommand.current < 30_000) return;
           lastEmoteCommand.current = Date.now();
