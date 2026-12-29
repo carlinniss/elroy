@@ -242,7 +242,8 @@ describe('video requests', () => {
     expect(await beat()).toBeNull();
   });
   it('only reads the exact video listing and formats the length on the panel', async () => {
-    const html = '"videoRenderer":{"videoId":"' + id + '","lengthText":{"simpleText":"8:20"}}';
+    const html = '"videoRenderer":{"videoId":"' + id + '","ownerText":{"navigationEndpoint":{"browseEndpoint":{}}},' +
+      '"lengthText":{"accessibility":{"accessibilityData":{"label":"8 minutes, 20 seconds"}},"simpleText":"8:20"}}';
     expect(listedDuration(html,id)).toBe(500);
     expect(videoLength(500)).toBe('8:20');
     expect(listedDuration(html,id2)).toBeUndefined();

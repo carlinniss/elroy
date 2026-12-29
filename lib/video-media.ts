@@ -8,8 +8,10 @@ export function listedDuration(html: string, id: string) {
   const marker = '"videoRenderer":{"videoId":"' + id + '"';
   const index = html.indexOf(marker);
   if (index < 0) return;
-  const item = html.slice(index + marker.length, index + marker.length + 16000)
-    .split(/"videoId":|"videoRenderer":|"navigationEndpoint":/, 1)[0];
+  // The channel's navigation links can come before the duration. Stop at
+  // the next video identity so a missing time can't borrow a related result.
+  const item = html.slice(index + marker.length, index + marker.length + 32000)
+    .split(/"videoId":|"videoRenderer":/, 1)[0];
   const match = /"lengthText":\{.{0,280}?"simpleText":"((?:\d+:)?\d+:[0-5]\d)"/.exec(item);
   if (!match) return;
   const seconds = match[1].split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
