@@ -4,8 +4,8 @@ import { readyToSend } from './song-lineup';
 import { randomUUID } from 'node:crypto';
 import { hasRedisStorage, redisCommand } from './redis-rest';
 import { activeShowStart } from './recognition';
-import { pauseForVideo, resumeAfterVideo, videoMetadata } from './video-media';
-import { beginVideo, newVideos, scoreVideo, stopVideo, submissionError, videoChat,
+import { lookupVideoLength, pauseForVideo, resumeAfterVideo, videoMetadata } from './video-media';
+import { beginVideo, newVideos, scoreVideo, stopVideo, submissionError, videoChat, VIDEO_LIMIT, tooLong, validDuration,
   type VideoChat, type VideoPanel, type VideoState } from './video-requests';
 import { youtubeVideoId } from './youtube-request';
 import { isOffensiveUsername } from './offensive-username';
@@ -86,6 +86,13 @@ export async function videoPanel(token: string, chat = false): Promise<VideoPane
   const s = await readVideos();
   const v = s.current;
   const show = await activeShowStart();
+  // Backfill older requests in the panel only. Never delay an OBS heartbeat.
+  if (!chat) {
+    const items = v ? [v.item, ...s.queue] : s.queue;
+    await Promise.all(items.filter(item => !item.seconds).slice(0, 5).map(async item => {
+      item.seconds = await lookupVideoLength(item.id);
+    }));
+  }
   const songs = show && !chat && !v && s.queue.length ? await storedSongs() : undefined;
   const songBusy = Boolean(show && songs && songInProgress(songs, await fetchSpotifyNowPlaying(), show));
   return { token, songBusy, live: Boolean(show), connected: !!s.source && Date.now() - s.source.seen <= 6000,
@@ -95,8 +102,8 @@ export async function videoPanel(token: string, chat = false): Promise<VideoPane
       trash: v.trash.length, skip: v.skip.length } };
 }
 
-export type VideoControl = { action: 'open' | 'close' | 'reject' | 'play' | 'stop';
-  number?: number; id?: string; run?: string };
+export type VideoControl = { action: 'open' | 'close' | 'reject' | 'play' | 'stop' | 'duration';
+  number?: number; id?: string; run?: string; seconds?: number };
 
 export function controlVideo(input: VideoControl) {
   return change(async s => {
@@ -107,6 +114,15 @@ export function controlVideo(input: VideoControl) {
       if (!s.current || input.run !== s.current.run) throw Error('This video has already stopped.');
       if (s.current.waiting) cancelWaiting(s, 'Video selection cancelled.');
       else stopVideo(s.current, 'Stopped by host.');
+    } else if (action === 'duration' && number && id) {
+      const item = s.queue.find(q => q.number === number && q.id === id);
+      if (!item) return;
+      if (validDuration(input.seconds)) item.seconds = input.seconds;
+      else if (typeof input.seconds === 'number' && Number.isFinite(input.seconds) && input.seconds > VIDEO_LIMIT) {
+        s.queue = s.queue.filter(q => q !== item);
+        s.note = 'Video #' + number + ' removed. ' + tooLong(input.seconds);
+        if (await activeShowStart()) return '@' + item.user + ' ' + tooLong(input.seconds);
+      }
     } else if (action === 'reject' && number && id) {
       s.queue = s.queue.filter(item => item.number !== number || item.id !== id);
     } else if (action === 'play' && number && id) {
@@ -134,14 +150,14 @@ function cancelWaiting(s: VideoState, reason: string) {
   s.note = reason;
 }
 
-async function finish(s: VideoState) {
+async function finish(s: VideoState, rejected = false) {
   const v = s.current!;
   scoreVideo(s, v);
   s.current = undefined;
-  if (!v.playing) {
+  if (!v.playing && !rejected) {
     s.queue.unshift(v.item);
   }
-  s.note = (v.reason || 'Video finished.') + (v.playing ? '' : ' Returned to queue.');
+  s.note = (v.reason || 'Video finished.') + (v.playing || rejected ? '' : ' Returned to queue.');
   const songs = await storedSongs();
   if (v.music && songs?.enabled && !songs.held && songs.direct !== false && !songs.pushed &&
       (!songs.pinnedDevice || songs.pinnedDevice === v.music.device) && songs.queue.some(item => readyToSend(songs, item)) &&
@@ -166,7 +182,7 @@ async function checkRun(s: VideoState, now: number) {
     stopVideo(v, 'OBS disconnected.');
     return finish(s);
   }
-  if (now - v.started > (v.playing ? 315000 : 20000)) stopVideo(v, 'Player timed out.');
+  if (now - v.started > (v.playing ? (VIDEO_LIMIT + 20) * 1000 : 20000)) stopVideo(v, 'Player timed out.');
   if (!v.stopping && await activeShowStart() !== v.show) stopVideo(v, 'Stream ended.');
   if (v.stopping && now - v.stopping > 8000) await finish(s);
 }
@@ -175,9 +191,9 @@ export async function videoWatchdog() {
   if ((await readVideos()).current) await change(s => checkRun(s, Date.now()));
 }
 
-export type Heartbeat = { source: string; run?: string; event?: 'playing' | 'ended' | 'failed' | 'closed';
+export type Heartbeat = { source: string; run?: string; seconds?: number; event?: 'playing' | 'ended' | 'failed' | 'closed' | 'long';
   build?: string; canReload?: boolean };
-export function videoHeartbeat(input: Heartbeat): Promise<VideoReply> {
+export function videoHeartbeat(input: Heartbeat): Promise<VideoReply | { notice: string }> {
   return change(async s => {
     const now = Date.now();
     await checkRun(s, now);
@@ -194,7 +210,17 @@ export function videoHeartbeat(input: Heartbeat): Promise<VideoReply> {
     }
     if (!v || v.waiting || v.source !== input.source) return null;
     if (input.run === v.run) {
-      if (input.event === 'playing' && !v.stopping) v.playing = true;
+      if (input.event === 'playing' && !v.stopping) {
+        v.playing = true;
+        if (validDuration(input.seconds)) v.item.seconds = input.seconds;
+      }
+      if (input.event === 'long' && !v.stopping && typeof input.seconds === 'number' &&
+          Number.isFinite(input.seconds) && input.seconds > VIDEO_LIMIT) {
+        const message = tooLong(input.seconds);
+        stopVideo(v, 'Video #' + v.item.number + ' removed. ' + message);
+        await finish(s, true);
+        return { notice: '@' + v.item.user + ' ' + message };
+      }
       if (input.event === 'ended' || input.event === 'failed' || input.event === 'closed') {
         if (input.event === 'failed') stopVideo(v, 'YouTube could not play this video.');
         await finish(s);

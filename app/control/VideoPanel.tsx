@@ -1,14 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { orderedVideos, SKIP_VOTES, validDuration, type VideoPanel as Panel, type VideoItem } from '@/lib/video-requests';
+import { orderedVideos, SKIP_VOTES, validDuration, VIDEO_LIMIT, videoLength, type VideoPanel as Panel, type VideoItem } from '@/lib/video-requests';
 import type { VideoControl } from '@/lib/video-session';
 import styles from './videos.module.css';
-
-function duration(seconds?: number) {
-  const n = Math.ceil(seconds ?? 0);
-  return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
-}
 
 export function VideoPanel() {
   const [data, setData] = useState<Panel>();
@@ -49,17 +44,21 @@ export function VideoPanel() {
       if (!selected || !frame.current || e.origin !== location.origin || e.source !== frame.current.contentWindow ||
           e.data?.channel !== 'elroy-video' || e.data.id !== selected.id) return;
       const { event, seconds: length } = e.data;
+      if ((event === 'long' && length > VIDEO_LIMIT) || (event === 'playing' && validDuration(length))) {
+        void request({action:'duration', number:selected.number, id:selected.id, seconds:length})
+          .then(refresh).catch(() => setError('Unable to save the video length.'));
+      }
       if (event === 'playing' && validDuration(length)) {
         setBlocked(undefined);
-        setNotice(duration(length) + ' • Preview starts muted. Only Play sends it to OBS.');
+        setNotice(videoLength(length) + ' • Preview starts muted. Only Play sends it to OBS.');
       } else if (event !== 'ended') {
         setBlocked(selected.number);
-        setNotice(event === 'long' ? 'Over the 5 minute limit.' : 'Preview unavailable or restricted. Try another video.');
+        setNotice(event === 'long' ? 'Over the 10 minute limit.' : 'Preview unavailable or restricted. Try another video.');
       }
     }
     window.addEventListener('message', message);
     return () => window.removeEventListener('message', message);
-  }, [selected]);
+  }, [selected, request, refresh]);
 
   function preview(item?: VideoItem) {
     setReview(item?.number);
@@ -90,18 +89,19 @@ export function VideoPanel() {
       <div className={styles.row}>
         <div className={styles.thumb}>
           <img src={'https://i.ytimg.com/vi/' + item.id + '/mqdefault.jpg'} referrerPolicy="no-referrer" alt="" />
-          {item.seconds && <span>{duration(item.seconds)}</span>}
+          {item.seconds && <span>{videoLength(item.seconds)}</span>}
         </div>
         <div className={styles.info}>
           <small>#{item.number} · @{item.user} · {item.votes.length} votes</small>
           <strong>{item.title}</strong>
-          <p>{item.author}</p>
+          <p>{item.author} · {item.seconds ? videoLength(item.seconds) : 'Preview to check length'}
+            {item.seconds && item.seconds > VIDEO_LIMIT ? ' · Over 10:00 limit' : ''}</p>
         </div>
       </div>
       {here && <div className={styles.preview}>
         <small>PRIVATE PREVIEW</small>
         <iframe ref={frame} title="Private YouTube preview" referrerPolicy="origin" allow="autoplay; encrypted-media"
-          src={'/elroy-video.html?preview=1&id=' + item.id} />
+          src={'/elroy-video.html?v=10min&preview=1&id=' + item.id} />
         <p role="status">{notice}</p>
       </div>}
       <div className={styles.actions}>
@@ -141,6 +141,7 @@ export function VideoPanel() {
     {current ? <section className={styles.now}>
       <small>{current.waiting ? 'AFTER CURRENT SONG' : current.stopping ? 'STOPPING' : current.playing ? 'ON STREAM' : 'STARTING'} · @{current.item.user}</small>
       <h2>{current.item.title}</h2>
+      <p>Length · {current.item.seconds ? videoLength(current.item.seconds) : 'Checking…'}</p>
       <div className={styles.row}>
         {current.waiting ? <p>Waiting for Spotify to finish.</p> : <p>🔥 {current.fire} · Trash {current.trash} · Skip {current.skip}/{SKIP_VOTES}</p>}
         <button className={styles.stop} disabled={busy || current.stopping} onClick={() => void send({ action:'stop',run:current.run })}>{current.waiting ? 'Cancel selection' : '■ Stop video'}</button>

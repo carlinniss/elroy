@@ -1,9 +1,16 @@
 import { isRankingBot } from './ranking-bots';
 import { youtubeVideoId } from './youtube-request';
 
-export const VIDEO_LIMIT = 300;
+export const VIDEO_LIMIT = 600;
+export function videoLength(seconds: number) {
+  const n = Math.ceil(seconds);
+  return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
+}
+export function tooLong(seconds: number) {
+  return 'That video is ' + videoLength(seconds) + ', over the 10-minute limit. Try !vr with a link that’s 10:00 or shorter.';
+}
 export const SKIP_VOTES = 3;
-export const VIDEO_INVITE = '🎬 Type !vr and one YouTube link per message (5 min max). You can have 2 videos waiting. See !vrqueue and vote with !vrvote 2. The host picks what plays.';
+export const VIDEO_INVITE = '🎬 Type !vr and one YouTube link per message (10 min max). You can have 2 videos waiting. See !vrqueue and vote with !vrvote 2. The host picks what plays.';
 export type VideoItem = {
   number: number; id: string; title: string; author: string; user: string;
   seconds?: number; votes: string[];
@@ -75,7 +82,7 @@ function removalChoices(items: VideoItem[]) {
 
 export function submissionError(s: VideoState, user: string, id: string | null) {
   if (!s.open) return 'Video requests are closed.';
-  if (!id) return 'Try !vr followed by one YouTube video link (5 min max).';
+  if (!id) return 'Try !vr followed by one YouTube video link (10 min max).';
   const waiting = waitingVideos(s, user.toLowerCase());
   if (waiting.length >= 2) return 'You already have 2 videos waiting. ' + removalChoices(waiting);
   if (s.queue.length >= 50) return 'The video queue is full. Try again later.';
@@ -98,7 +105,8 @@ export async function videoChat(s: VideoState, input: VideoChat, lookup: (id: st
     const error = submissionError(s, user, id);
     if (error || !id) return reply(error || 'Invalid YouTube link.');
     const meta = await lookup(id);
-    if (!meta) return reply('I couldn’t verify that video. Try a public YouTube video under 5 minutes that allows embedding.');
+    if (!meta) return reply('I couldn’t verify that video. Try a public YouTube video of 10 minutes or less that allows embedding.');
+    if (meta.seconds && meta.seconds > VIDEO_LIMIT) return reply(tooLong(meta.seconds));
     s.queue.push({ id, number: ++s.sequence, title: meta.title, author: meta.author, seconds: meta.seconds, user, votes: [] });
     return reply('Video #' + s.sequence + ' added to !vrqueue. Only the host can play it. !vrremove ' + s.sequence + ' withdraws it.');
   }

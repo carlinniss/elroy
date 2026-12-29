@@ -20,7 +20,8 @@ export default function VideoSource() {
     let frame: HTMLIFrameElement | undefined;
     let current: VideoSignal | undefined;
     let closing: string | undefined;
-    let event: 'playing' | 'ended' | 'failed' | 'closed' | undefined;
+    let event: 'playing' | 'ended' | 'failed' | 'closed' | 'long' | undefined;
+    let seconds: number | undefined;
     let last = Date.now();
     let busy = false;
     let disposed = false;
@@ -32,7 +33,8 @@ export default function VideoSource() {
     function receive(e: MessageEvent) {
       if (!frame || e.origin !== location.origin || e.source !== frame.contentWindow ||
           e.data?.channel !== 'elroy-video' || e.data.id !== current?.id) return;
-      event = e.data.event === 'playing' ? 'playing' : e.data.event === 'ended' ? 'ended' : 'failed';
+      seconds = e.data.seconds;
+      event = e.data.event === 'long' ? 'long' : e.data.event === 'playing' ? 'playing' : e.data.event === 'ended' ? 'ended' : 'failed';
       if (event === 'playing') setPlaying(current);
       else clear();
       void poll();
@@ -45,7 +47,7 @@ export default function VideoSource() {
       try {
         const res = await fetch('/api/videos', { method:'POST', signal:AbortSignal.timeout(3500),
           headers:{ 'Content-Type':'application/json', Authorization:'Bearer ' + token },
-          body:JSON.stringify({ action:'heartbeat', source, run:closing ?? current?.run, event:sent, build, canReload }) });
+          body:JSON.stringify({ action:'heartbeat', source, run:closing ?? current?.run, event:sent, seconds, build, canReload }) });
         if (!res.ok) throw Error();
         const next: VideoReply = await res.json();
         if (disposed) return;
@@ -75,12 +77,13 @@ export default function VideoSource() {
           closing = undefined;
           current = next;
           event = undefined;
+          seconds = undefined;
           frame = document.createElement('iframe');
           frame.allow = 'autoplay; encrypted-media';
           frame.referrerPolicy = 'origin';
           frame.title = 'Host-selected YouTube video';
           frame.style.cssText = 'display:block;width:100vw;height:100vh;border:0';
-          frame.src = '/elroy-video.html?id=' + next.id;
+          frame.src = '/elroy-video.html?v=10min&id=' + next.id;
           host.current?.appendChild(frame);
         }
       } catch {

@@ -205,7 +205,7 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
     title: 'Video requests (YouTube)',
     summary: 'The host presses Play for every video. A video selected during a song request waits for that song to finish. Votes only sort the list.',
     commands: [
-      { id: 'vr', command: '!vr', description: 'Send one YouTube link per message. Up to two videos can wait per viewer, five minutes each. Mods can open or close submissions with !vr on or !vr off.', example: '!vr <YouTube link>' },
+      { id: 'vr', command: '!vr', description: 'Send one YouTube link per message. Up to two videos can wait per viewer, ten minutes each. Mods can open or close submissions with !vr on or !vr off.', example: '!vr <YouTube link>' },
       { id: 'vrqueue', command: '!vrqueue', description: 'Show queued videos and vote counts. Add a page number for more.' },
       { id: 'vrvote', command: '!vrvote', description: 'Vote for a queued video by number. Voting again moves your vote.', example: '!vrvote 2' },
       { id: 'vrremove', command: '!vrremove', description: 'Withdraw your waiting video. If you have two, add the video number from !vrqueue.', example: '!vrremove 2' },

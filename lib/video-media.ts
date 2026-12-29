@@ -1,5 +1,34 @@
 import { fetchSpotifyNowPlaying, spotifyUserFetch } from './spotify';
-import { validDuration, type VideoRun } from './video-requests';
+import type { VideoRun } from './video-requests';
+
+// oEmbed omits duration. Only accept a timestamp from this video's own
+// listing. The player remains the final check if the listing is unavailable.
+export function listedDuration(html: string, id: string) {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) return;
+  const marker = '"videoRenderer":{"videoId":"' + id + '"';
+  const index = html.indexOf(marker);
+  if (index < 0) return;
+  const item = html.slice(index + marker.length, index + marker.length + 16000)
+    .split(/"videoId":|"videoRenderer":|"navigationEndpoint":/, 1)[0];
+  const match = /"lengthText":\{.{0,280}?"simpleText":"((?:\d+:)?\d+:[0-5]\d)"/.exec(item);
+  if (!match) return;
+  const seconds = match[1].split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+const lengths = new Map<string, { expires: number; pending: Promise<number | undefined> }>();
+export function lookupVideoLength(id: string) {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) return Promise.resolve(undefined);
+  const cached = lengths.get(id);
+  if (cached && cached.expires > Date.now()) return cached.pending;
+  if (lengths.size >= 200) lengths.delete(lengths.keys().next().value!);
+  const pending = fetch('https://www.youtube.com/results?search_query=' + id,
+    { cache:'no-store', redirect:'error', signal:AbortSignal.timeout(3000) })
+    .then(async r => r.ok ? listedDuration(await r.text(), id) : undefined)
+    .catch(() => undefined);
+  lengths.set(id,{ pending, expires:Date.now() + 10 * 60_000 });
+  return pending;
+}
 
 // Only canonical IDs ever reach YouTube. No viewer URL is fetched or rendered.
 export async function videoMetadata(id: string) {
@@ -17,11 +46,14 @@ export async function videoMetadata(id: string) {
     let seconds: number | undefined;
     if (key) {
       const details = entry?.contentDetails;
-      const duration = /^PT(?:(\d+)M)?(?:(\d+)S)?$/.exec(details?.duration);
+      const duration = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(details?.duration);
       if (entry?.id !== id || entry.status?.embeddable !== true || entry.status?.uploadStatus !== 'processed' ||
         entry.snippet?.liveBroadcastContent !== 'none' || details?.contentRating?.ytRating === 'ytAgeRestricted' ||
-        !duration || !validDuration(Number(duration[1] || 0)*60 + Number(duration[2] || 0))) return null;
-      seconds = Number(duration[1] || 0)*60 + Number(duration[2] || 0);
+        !duration) return null;
+      seconds = Number(duration[1] || 0)*3600 + Number(duration[2] || 0)*60 + Number(duration[3] || 0);
+      if (!Number.isSafeInteger(seconds) || seconds <= 0) return null;
+    } else {
+      seconds = await lookupVideoLength(id);
     }
     const clean = (value: unknown) => typeof value === 'string'
       ? value.replace(/[\p{C}@]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) : '';

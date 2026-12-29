@@ -3,7 +3,9 @@ import { GET, POST } from '@/app/api/videos/route';
 import { parseChatCommand } from '@/lib/bot-commands';
 import { activeShowStart } from '@/lib/recognition';
 import { fetchSpotifyNowPlaying, spotifyUserFetch } from '@/lib/spotify';
-import { videoMetadata } from '@/lib/video-media';
+import { listedDuration, videoMetadata } from '@/lib/video-media';
+import { videoLength } from '@/lib/video-requests';
+import { sendTwitchChatMessage } from '@/lib/twitch-chat';
 import { videoWatchdog } from '@/lib/video-session';
 import { handleSongRequestAction, advanceSongRequests, emptySongRequestState, songRequestStatus } from '@/lib/song-requests';
 import { songStore } from '@/lib/request-turn';
@@ -11,6 +13,8 @@ import { songStore } from '@/lib/request-turn';
 vi.mock('@/lib/recognition', () => ({ activeShowStart: vi.fn(), goldenEligible:vi.fn(), recordActivity:vi.fn() }));
 vi.mock('@/lib/spotify', () => ({ fetchSpotifyNowPlaying:vi.fn(), spotifyUserFetch:vi.fn() }));
 vi.mock('@/lib/redis-rest', () => ({ hasRedisStorage:() => false }));
+vi.mock('next/server', () => ({after:(task:()=>Promise<void>)=>void task()}));
+vi.mock('@/lib/twitch-chat', () => ({sendTwitchChatMessage:vi.fn(async()=>({login:'bot'}))}));
 
 const host = 'test-only';
 const id = 'abcdef12345';
@@ -237,13 +241,55 @@ describe('video requests', () => {
     expect((await panel()).queue[0].id).toBe(id);
     expect(await beat()).toBeNull();
   });
+  it('only reads the exact video listing and formats the length on the panel', async () => {
+    const html = '"videoRenderer":{"videoId":"' + id + '","lengthText":{"simpleText":"8:20"}}';
+    expect(listedDuration(html,id)).toBe(500);
+    expect(videoLength(500)).toBe('8:20');
+    expect(listedDuration(html,id2)).toBeUndefined();
+    expect(listedDuration('"videoRenderer":{"videoId":"' + id2 + '"},' + html,id2)).toBeUndefined();
+    expect(listedDuration(html.replace('8:20','1:24:59'),id)).toBe(5099);
+  });
+  it('accepts 10:00 and tells the requester immediately when the listing exceeds 10 minutes', async () => {
+    vi.stubEnv('YOUTUBE_DATA_API_KEY','fake');
+    const metadata = (videoId:string,duration:string) => vi.stubGlobal('fetch',vi.fn(async()=>Response.json({
+      items:[{id:videoId,snippet:{title:'Title',channelTitle:'A',liveBroadcastContent:'none'},
+        status:{uploadStatus:'processed',embeddable:true},contentDetails:{duration}}]})));
+    await chat('vr','on','host',true);
+    metadata(id,'PT10M1S');
+    expect(await chat('vr',link+id)).toContain('@alice That video is 10:01, over the 10-minute limit');
+    expect((await panel()).queue).toHaveLength(0);
+    metadata(id,'PT10M');
+    expect(await chat('vr',link+id)).toContain('added');
+    expect((await panel()).queue[0].seconds).toBe(600);
+    await beat(); await play();
+    const {run} = await beat();
+    for(let i=0;i<62;i++){
+      vi.advanceTimersByTime(9500);
+      expect(await beat('playing',run)).toMatchObject({run});
+    }
+    expect((await panel()).current.item.seconds).toBe(600);
+  });
+  it.each(['preview','player'])('notifies once when %s discovers an overlong request', async kind => {
+    await pending();
+    const token = (await panel()).token;
+    if(kind==='player') { await beat(); await play(); }
+    const run = (await panel()).current?.run;
+    const report = () => kind==='preview'
+      ? post({action:'duration',number:1,id,seconds:650})
+      : post({action:'heartbeat',source,event:'long',seconds:650,run},token);
+    await report(); await report();
+    expect(sendTwitchChatMessage).toHaveBeenCalledTimes(1);
+    expect(sendTwitchChatMessage).toHaveBeenCalledWith(expect.stringContaining('@alice That video is 10:50'));
+    expect((await panel()).queue).toHaveLength(0);
+    expect((await panel()).note).toContain('10-minute limit');
+  });
   it('rejects inaccessible videos and checks age, length, embedding and live status with metadata', async () => {
     vi.stubGlobal('fetch',vi.fn(async()=>new Response(null,{status:403})));
     expect(await videoMetadata(id)).toBeNull();
     vi.stubEnv('YOUTUBE_DATA_API_KEY','fake');
     const entry = { id, snippet:{title:'Title',channelTitle:'A',liveBroadcastContent:'none'},
       status:{uploadStatus:'processed',embeddable:true},contentDetails:{duration:'PT5M'} };
-    for (const extra of [{status:{...entry.status,embeddable:false}},{contentDetails:{duration:'PT5M1S'}},
+    for (const extra of [{status:{...entry.status,embeddable:false}},{contentDetails:{duration:'PT0S'}},
         {contentDetails:{duration:'PT3M',contentRating:{ytRating:'ytAgeRestricted'}}},
         {snippet:{...entry.snippet,liveBroadcastContent:'live'}}]) {
       vi.stubGlobal('fetch',vi.fn(async()=>Response.json({items:[{...entry,...extra}]})));

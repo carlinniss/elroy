@@ -13,6 +13,7 @@
   const params = new URLSearchParams(location.search);
   const id = params.get('id');
   const preview = params.get('preview') === '1';
+  const limit = 600;
   let done = false, ready = false, player, firstLength, observedAt;
   function report(event, seconds) {
     if (done) return;
@@ -27,7 +28,7 @@
     const url = player.getVideoUrl();
     if (url && new URL(url).searchParams.get('v') !== id) return report('failed');
     const duration = player.getDuration();
-    if (duration > 300) return report('long');
+    if (duration > limit) return report('long', duration);
     if (preview && duration > 0) {
       // A livestream reports elapsed broadcast time instead of a fixed runtime.
       if (!firstLength) { firstLength = duration; observedAt = Date.now(); }
@@ -46,7 +47,7 @@
       playerVars:{ origin: location.origin, playsinline:1, rel:0, controls:preview ? 1 : 0, disablekb:preview ? 0 : 1 },
       events:{
         onReady(e) {
-          if (e.target.getDuration() > 300) return report('long');
+          if (e.target.getDuration() > limit) return report('long', e.target.getDuration());
           if (preview) e.target.mute();
           e.target.playVideo();
         },
@@ -61,7 +62,7 @@
   };
   setInterval(() => { if (ready || player?.getPlayerState?.() === 1) check(); }, 500);
   setTimeout(() => { if (!ready) report('failed'); }, 18000);
-  setTimeout(() => report('ended'), 315000);
+  setTimeout(() => report('ended'), (limit + 20) * 1000);
 </script>
 <script src="https://www.youtube.com/iframe_api" onerror="report('failed')"></script>
 </body>
