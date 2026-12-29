@@ -28,7 +28,8 @@ export function boardLine(card: RankCard) {
 export function spotlightLine(card: Spotlight) {
   const title = card.title;
   const lead = title && title !== 'Welcome' ? '🎉 ' + title + ' · @' + card.username : '🎉 Big love to @' + card.username + '!';
-  return [lead, card.signature, card.detail].filter(Boolean).join(' ');
+  const follow = card.tenure && !card.detail.includes(card.tenure) && 'Following for ' + card.tenure + '!';
+  return [lead, card.signature, card.detail, follow].filter(Boolean).join(' ');
 }
 
 // A board may take at most every other optional slot. Unchanged standings

@@ -51,7 +51,7 @@ import {
 import type { UserMemoryEvent } from '@/lib/user-memory';
 import { controlAuthHeaders } from '@/lib/control-auth';
 import { isOffensiveUsername } from '@/lib/offensive-username';
-import { mentionsElroy, misnamesElroyAsLRoy } from '@/lib/elroy-mention';
+import { asksFollowTime, mentionsElroy, misnamesElroyAsLRoy } from '@/lib/elroy-mention';
 import { getStreamerDisplayName } from '@/lib/streamer-name';
 
 const rankLabels = { chat: 'Chat points', regulars: 'Days in chat', trivia: 'Trivia points' };
@@ -154,6 +154,7 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
   const boardLoadingAt = useRef(0);
   const lastRankCredit = useRef(new Map<string, number>());
   const lastCommunityCommand = useRef(0);
+  const lastFollowCheck = useRef(0);
   const lastPreferenceReply = useRef(0);
   const lastNominationCard = useRef(0);
   const lastSupportCheck = useRef(0);
@@ -758,6 +759,9 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
         if (!res.ok) throw new Error();
         const card: Spotlight = await res.json();
         if (isFullyMuted()) return;
+        if (command === 'stats' && !card.tenure) {
+          return void sayChat(['@' + login, 'No verified follow date available', card.detail].filter(Boolean).join(' • '));
+        }
         if (!card.detail) return void sayChat('No confirmed stats for @' + login + ' yet. Chat or play !trivia to earn points.');
         if (command === 'spotlight') return celebrateViewer(card);
         return void sayChat('@' + login + ' • ' + card.detail);
@@ -2708,6 +2712,30 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
     streamLiveRef.current = false;
   }, []);
 
+  const checkFollowTime = useCallback(async (user: string, target = '', host = false) => {
+    if (isFullyMuted() || isRankingBot(user) || Date.now() - lastFollowCheck.current < 5000) return;
+    lastFollowCheck.current = Date.now();
+    const login = (target || user).toLowerCase().replace(/^@/, '');
+    if ((host && !target) || !/^[a-z0-9_]{1,25}$/.test(login) || isRankingBot(login) || isOffensiveUsername(login)) {
+      return void sayChat('Try !followtime @viewer with a Twitch username.');
+    }
+    const client = clientRef.current;
+    let line: string;
+    try {
+      const res = await fetchWithTimeout('/api/twitch/follow-info?username=' + login,
+        { headers: controlHeaders(), cache: 'no-store' }, 8000);
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      line = data.following
+        ? '@' + login + ' • Following for ' + data.tenure + ' (since ' + data.since + '). Thanks for being here!'
+        : 'Twitch has no current follow date for @' + login + '.';
+    } catch {
+      line = 'I couldn’t verify the follow date for @' + login + ' right now. Try again in a minute.';
+      lastFollowCheck.current = Date.now() + 55_000;
+    }
+    if (!isFullyMuted() && clientRef.current === client) void sayChat(line);
+  }, [controlHeaders, sayChat]);
+
   const handleElroyMention = useCallback((
     username: string,
     displayName: string,
@@ -2742,8 +2770,9 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
       mentionHistoryByUserRef.current.set(normalizedUser, [...recent, now]);
     }
     lastMentionReplyByUserRef.current.set(normalizedUser, now);
+    if (asksFollowTime(message)) return void checkFollowTime(normalizedUser, '', isBroadcaster);
     void queueBongLogic(buildMentionPrompt(username, message, isBroadcaster), username, username, viewerId);
-  }, [announceStreamMetadata, buildMentionPrompt, controlHeaders, queueBongLogic, requestSpotifyComment]);
+  }, [announceStreamMetadata, buildMentionPrompt, checkFollowTime, controlHeaders, queueBongLogic, requestSpotifyComment]);
 
   const handleLRoyMisname = useCallback((username: string, displayName: string, message: string) => {
     if (isFullyMuted()) return;
@@ -3137,7 +3166,8 @@ function BongContent({ initialControlSecret = '' }: { initialControlSecret?: str
           if (t['user-id'] && !isRankingBot(normalizedUser)) void preferenceCommand(command.id, normalizedUser, t['user-id'], arg);
           return;
         case 'ranks': case 'bounty': return void communityCommand(command.id, arg);
-        case 'stats': return void communityCommand('stats', normalizedUser);
+        case 'stats': return void communityCommand('stats', isMod && arg ? arg : normalizedUser);
+        case 'followtime': return void checkFollowTime(normalizedUser, isMod ? arg : '', isBroadcaster);
         case 'goal': case 'hall': case 'weekly': case 'rival': case 'records':
           return void communityCommand(command.id, normalizedUser, arg);
         case 'sucks': case 'keep': {
@@ -3481,7 +3511,8 @@ const widgetCard: React.CSSProperties = {
 
 function ViewerCard({ card }: { card: Spotlight }) {
   const badgeColors: Record<number, string> = { 1: '#A7F3D0', 3: '#7DD3FC', 5: '#D8B4FE', 7: '#FDA4AF', 10: '#FCD34D' };
-  const accent = card.celebration === 'birthday' ? '#F9A8D4' : badgeColors[card.loyalty ?? 0] ?? '#FDE68A';
+  const tier = [10, 7, 5, 3, 1].find(years => (card.loyalty ?? 0) >= years);
+  const accent = card.celebration === 'birthday' ? '#F9A8D4' : tier ? badgeColors[tier] : '#FDE68A';
   const details = [
     card.tenure && !card.detail.includes(card.tenure) && card.tenure + ' following',
     card.game, ...(card.titles ?? []),

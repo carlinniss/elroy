@@ -6,7 +6,7 @@ export type BotCommandAudience = 'everyone' | 'mod';
  */
 export type BotCommandId =
   | 'vr' | 'vrqueue' | 'vrvote' | 'vrremove' | 'vrtop' | 'vskip' | 'fire' | 'trash'
-  | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'spotlight'
+  | 'ranks' | 'bounty' | 'aboutme' | 'commands' | 'stats' | 'followtime' | 'spotlight'
   | 'callme' | 'birthday' | 'favorite' | 'entrance' | 'respect' | 'emotes'
   | 'trivia' | 'leaderboard' | 'answer' | 'records'
   | 'hall' | 'goal' | 'weekly' | 'rival' | 'sucks' | 'keep'
@@ -51,7 +51,8 @@ export const BOT_COMMAND_SECTIONS: BotCommandSection[] = [
       },
       { id: 'ranks', command: '!elroyranks', description: 'See the all-time top three. Choose chat, regulars, or trivia.', example: '!elroyranks regulars' },
       { id: 'emotes', command: '!emotes', description: 'See the three most used Twitch emotes, total uses and the date Elroy first saw each one.' },
-      { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points. Entrance cards celebrate 1, 3, 5, 7 and 10 years following.' },
+      { id: 'stats', command: '!elroystats', description: 'Check how long you’ve followed, days in chat, chat points and trivia points. The host and mods can add @viewer.' },
+      { id: 'followtime', command: '!followtime', aliases: ['!followage'], description: 'Check your Twitch follow date and how long you’ve been here. The host and mods can add @viewer.', example: '!followtime' },
       { id: 'callme', command: '!callme', description: 'Pick a public nickname for Elroy to use. Use 2–18 letters, numbers, _ or -. Type !callme off to remove it.', example: '!callme Ace' },
       { id: 'birthday', command: '!birthday', description: 'Optional public birthday shoutout when you chat on your birthday. Share only MM/DD, never a year. Your command is public. Type !birthday off to remove the saved date.', example: '!birthday 04/20' },
       { id: 'favorite', command: '!elroyfavorite', description: 'Share a favorite artist or game for public callbacks. Try !elroyfavorite artist Prince. Replace the name with off to remove a favorite.', example: '!elroyfavorite game Tekken' },

@@ -1,3 +1,8 @@
+/** Questions about the speaker's own follow, addressed to Elroy in chat. */
+export function asksFollowTime(message: string) {
+  return /\b(?:my follow\s*(?:age|time|date)|when did i (?:first |start )?follow(?:ing)?|how long (?:have i|i(?:['’]ve| have)) (?:been (?:a )?)?follow(?:ing|ed|er))\b/i.test(message);
+}
+
 const LEET_FOR_ELROY: Record<string, string> = {
   '0': 'o',
   '1': 'l',

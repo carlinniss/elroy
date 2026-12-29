@@ -1,4 +1,4 @@
-import { transcriptDate } from '@/lib/transcript';
+import { transcriptClock, transcriptDate } from '@/lib/transcript';
 
 const DAY_MS = 86_400_000;
 
@@ -6,10 +6,21 @@ const DAY_MS = 86_400_000;
 // day of shorter months, including Feb 29 anniversaries in non-leap years.
 export function followAge(iso: string, now = new Date()) {
   const start = new Date(iso);
-  if (!Number.isFinite(start.getTime()) || start > now) return null;
+  const elapsed = now.getTime() - start.getTime();
+  if (!Number.isFinite(elapsed) || elapsed < 0) return null;
   const since = transcriptDate(start);
+  if (elapsed < DAY_MS) {
+    const minutes = Math.floor(elapsed / 60_000);
+    const hours = Math.floor(minutes / 60);
+    const parts = [];
+    if (hours) parts.push(hours + (hours === 1 ? ' hour' : ' hours'));
+    if (minutes % 60) parts.push(minutes % 60 + (minutes % 60 === 1 ? ' minute' : ' minutes'));
+    return { since, years: 0, tenure: parts.join(' ') || 'less than a minute', milestone: null };
+  }
   const first = new Date(since);
   const today = new Date(transcriptDate(now));
+  // Count completed anniversaries at the channel's local follow time, not midnight.
+  if (transcriptClock(now) < transcriptClock(start)) today.setUTCDate(today.getUTCDate() - 1);
   const year = today.getUTCFullYear();
   const month = today.getUTCMonth();
   let months = (year - first.getUTCFullYear()) * 12 + month - first.getUTCMonth();
@@ -22,7 +33,7 @@ export function followAge(iso: string, now = new Date()) {
     months--;
     mark = anniversary(-1);
   }
-  const days = (today.getTime() - mark) / DAY_MS;
+  const days = months === 0 ? Math.floor(elapsed / DAY_MS) : (today.getTime() - mark) / DAY_MS;
   const years = Math.floor(months / 12);
   const parts = [];
   if (years) parts.push(years + (years === 1 ? ' year' : ' years'));

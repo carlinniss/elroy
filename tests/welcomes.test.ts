@@ -47,14 +47,14 @@ describe('viewer appreciation', () => {
 
   it('combines birthday and anniversary once, keeps exact follow time and prevents greeting bursts', async () => {
     await start('2027-01-04');
-    expect([0, 1, 2, 3, 5, 7, 10, 15].map(loyaltyBadge)).toEqual([undefined, 1, 1, 3, 5, 7, 10, 10]);
+    expect([0, 1, 2, 3, 5, 7, 10, 15].map(loyaltyBadge)).toEqual([undefined, 1, 2, 3, 5, 7, 10, 15]);
     await setPreference('72', 'birthday', '01/04');
     await setPreference('72', 'callme', 'Dee');
     await setPreference('72', 'favorite', 'game Sonic');
     vi.mocked(getFollowInfo).mockResolvedValueOnce({ user_id: '72', user_login: 'dayone', followed_at: '2016-01-04T16:00:00Z', tenure: '11 years' });
     expect(await automaticSpotlight('dayone', '72', score, false, false)).toBeNull();
     const card = await automaticSpotlight('dayone', '72', score);
-    expect(card).toMatchObject({ celebration: 'birthday', nickname: 'Dee', loyalty: 10, game: 'Favorite · Sonic' });
+    expect(card).toMatchObject({ celebration: 'birthday', nickname: 'Dee', loyalty: 11, game: 'Favorite · Sonic' });
     expect(card?.detail).toContain('11 years');
     expect(await automaticSpotlight('dayone', '72', score)).toBeNull();
     vi.mocked(getFollowInfo).mockResolvedValueOnce({ user_id: '73', user_login: 'second', followed_at: '2020-01-04T16:00:00Z', tenure: '7 years' });
@@ -67,6 +67,22 @@ describe('viewer appreciation', () => {
     pace.messages = 50;
     expect(allowOptionalPost(pace, Date.now() + 239999, 0, false, 1)).toBe(false);
     expect(allowOptionalPost(pace, Date.now() + 240000, 0, false, 1)).toBe(true);
+    await end();
+  });
+
+  it('retries missed follow dates during the same show without polling on every message', async () => {
+    await start('2027-01-07');
+    const lookup = vi.mocked(getFollowInfo);
+    lookup.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      user_id: '87', user_login: 'retry', followed_at: '2025-01-07T16:00:00Z', tenure: '2 years',
+    });
+    await automaticSpotlight('retry', '87', score, false, false);
+    vi.advanceTimersByTime(30_000);
+    await automaticSpotlight('retry', '87', score, false, false);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(31_000);
+    expect(await automaticSpotlight('retry', '87', score)).toMatchObject({ loyalty: 2, celebration: 'anniversary' });
+    expect(lookup).toHaveBeenCalledTimes(2);
     await end();
   });
 

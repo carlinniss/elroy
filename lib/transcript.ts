@@ -21,7 +21,7 @@ export function transcriptDate(at = new Date()): string {
   }
 }
 
-function clock(at: Date) {
+export function transcriptClock(at: Date) {
   try {
     return new Intl.DateTimeFormat('en-GB', { timeZone: timeZone(), hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(at);
   } catch {
@@ -33,7 +33,7 @@ export async function appendTranscript(text: string): Promise<void> {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return;
   const now = new Date();
-  const line = `[${clock(now)}] Elroy: ${clean}`;
+  const line = `[${transcriptClock(now)}] Elroy: ${clean}`;
   const key = `${KEY_PREFIX}${transcriptDate(now)}`;
   try {
     if (hasRedisStorage()) {

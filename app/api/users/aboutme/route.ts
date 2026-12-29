@@ -1,5 +1,5 @@
 import { generateBrainText } from '@/lib/brain';
-import { mapBrainErrorMessage, sanitizeElroyModLore } from '@/lib/chat-reply';
+import { clampReplyLength, mapBrainErrorMessage, MAX_TWITCH_CHAT_CHARS } from '@/lib/chat-reply';
 import { isControlAuthorized } from '@/lib/control-auth';
 import { getElroySystemPrompt } from '@/lib/elroy-system-prompt';
 import {
@@ -29,28 +29,27 @@ export async function GET(request: Request) {
       return Response.json({ error: 'GOOGLE_GENERATIVE_AI_API_KEY missing' }, { status: 500 });
     }
 
-    const profile = await getUserMemoryProfile(username);
+    const [profile, follow] = await Promise.all([getUserMemoryProfile(username), getFollowInfo(username)]);
     let enrichedProfile = profile;
-    const follow = await getFollowInfo(username);
     if (follow?.followed_at && (!profile?.followedAt || profile.followedAt !== follow.followed_at)) {
       enrichedProfile = await recordUserMemory(username, username, {
         type: 'follow',
         followedAt: follow.followed_at,
       }) ?? profile;
-    } else if (follow?.followed_at && profile && !profile.followedAt) {
-      enrichedProfile = { ...profile, followedAt: follow.followed_at };
     }
 
     const known = profileHasMemory(enrichedProfile);
     const system = getElroySystemPrompt();
     const prompt = known && enrichedProfile
-      ? buildAboutMePrompt(enrichedProfile, follow?.tenure)
-      : buildAboutMeUnknownPrompt(username, follow?.tenure);
+      ? buildAboutMePrompt(enrichedProfile)
+      : buildAboutMeUnknownPrompt(username);
 
     const { text } = await generateBrainText({ system, prompt });
 
     // Profile notes quote the viewer's own chat, so treat this output like any other brain reply.
-    const reply = sanitizeElroyModLore(text.trim());
+    const intro = follow ? 'Thanks for following for ' + follow.tenure + '! ' : '';
+    const memory = text.trim().split(/(?<=[.!?])\s+/).filter(line => !/\bfollow(?:ed|ing|ers?|age|time)?\b/i.test(line)).join(' ');
+    const reply = clampReplyLength(intro + (memory || 'Good to have you here!'), MAX_TWITCH_CHAT_CHARS - username.length - 2);
     return Response.json({ known, text: isSafeToPost(reply) ? reply : guardrailFallback() });
   } catch (error) {
     const message = mapBrainErrorMessage(error);

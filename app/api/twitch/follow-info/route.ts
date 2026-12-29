@@ -1,5 +1,5 @@
 import { isControlAuthorized } from '@/lib/control-auth';
-import { getFollowInfo } from '@/lib/twitch-mod';
+import { lookupFollow } from '@/lib/twitch-mod';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,19 +8,12 @@ export async function GET(request: Request) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const username = new URL(request.url).searchParams.get('username')?.trim();
-  if (!username) {
+  const username = new URL(request.url).searchParams.get('username')?.trim().replace(/^@/, '').toLowerCase();
+  if (!username || !/^[a-z0-9_]{1,25}$/.test(username)) {
     return Response.json({ error: 'username required' }, { status: 400 });
   }
 
-  try {
-    const follow = await getFollowInfo(username);
-    if (!follow) {
-      return Response.json({ following: false });
-    }
-    return Response.json({ following: true, ...follow });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Follow lookup failed';
-    return Response.json({ error: message }, { status: 500 });
-  }
+  const result = await lookupFollow(username);
+  return result ? Response.json(result)
+    : Response.json({ following: null, error: 'Follow date unavailable' }, { status: 503 });
 }

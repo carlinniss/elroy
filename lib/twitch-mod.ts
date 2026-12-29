@@ -9,7 +9,7 @@ import {
   twitchPost,
 } from '@/lib/twitch';
 
-import { formatFollowTenure } from '@/lib/follow-tenure';
+import { followAge, formatFollowTenure } from '@/lib/follow-tenure';
 
 export type ModCredentials = {
   token: string;
@@ -39,13 +39,19 @@ async function followerReader() {
 
 let cachedReader: { until: number; result: ReturnType<typeof followerReader> } | undefined;
 
-export async function getFollowInfo(username: string, chatUserId?: string) {
+// null means Twitch could not verify this lookup. Only a successful, empty
+// follower result can confirm the absence of a current follow.
+export async function lookupFollow(username: string, chatUserId?: string) {
   try {
     if (!cachedReader || cachedReader.until <= Date.now()) {
-      cachedReader = { until: Date.now() + 5 * 60_000, result: followerReader() };
+      cachedReader = { until: Date.now() + 5 * 60_000, result: followerReader().catch(() => null) };
     }
-    const creds = await cachedReader.result;
-    if (!creds) return null;
+    const reader = cachedReader;
+    const creds = await reader.result;
+    if (!creds) {
+      reader.until = Math.min(reader.until, Date.now() + 60_000);
+      return null;
+    }
     const userId = chatUserId && /^\d+$/.test(chatUserId) ? chatUserId
       : await getUserIdByLogin(username, creds.token, creds.clientId);
     if (!userId) return null;
@@ -54,17 +60,29 @@ export async function getFollowInfo(username: string, chatUserId?: string) {
       creds.token,
       creds.clientId,
     );
+    if (Array.isArray(data.data) && !data.data.length && !data.total) return { following: false as const };
     const entry = data.data?.[0] as { user_id?: string; user_login?: string; followed_at?: string } | undefined;
     if (!entry?.followed_at || entry.user_id !== userId) return null;
+    const age = followAge(entry.followed_at);
+    if (!age) return null;
     return {
+      following: true as const,
       user_id: entry.user_id ?? userId,
       user_login: entry.user_login ?? username.toLowerCase(),
       followed_at: entry.followed_at,
-      tenure: formatFollowTenure(entry.followed_at),
+      tenure: age.tenure,
+      since: age.since,
     };
   } catch {
     return null;
   }
+}
+
+export async function getFollowInfo(username: string, chatUserId?: string) {
+  const result = await lookupFollow(username, chatUserId);
+  if (!result?.following) return null;
+  const { user_id, user_login, followed_at, tenure } = result;
+  return { user_id, user_login, followed_at, tenure };
 }
 
 export async function getChannelMetadata() {

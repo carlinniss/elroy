@@ -14,7 +14,7 @@ export type Spotlight = {
 };
 
 export function loyaltyBadge(years: number) {
-  return [10, 7, 5, 3, 1].find(level => years >= level);
+  return years > 0 ? years : undefined;
 }
 
 export async function viewerStats(username: string): Promise<Spotlight> {
@@ -26,7 +26,7 @@ export async function viewerStats(username: string): Promise<Spotlight> {
     const days = scores.regulars + (scores.regulars === 1 ? ' day in chat' : ' days in chat');
     details.push('All time · ' + days + ' · Chat points ' + scores.chat + ' · Trivia points ' + scores.trivia);
   }
-  return { username, detail: details.join(' • '), loyalty: age && loyaltyBadge(age.years) || undefined };
+  return { username, detail: details.join(' • '), loyalty: age ? loyaltyBadge(age.years) : undefined, tenure: age?.tenure };
 }
 
 // Claim all three limits together so two OBS sources cannot congratulate the same viewer twice.
@@ -52,10 +52,22 @@ async function claimSpotlight(username: string, day: string, milestone: string) 
   return true;
 }
 
-// Check once per active viewer each channel day. Keep a pending anniversary
-// available for a later message if someone else just had a shoutout.
+// Share pending reads, but cache the timestamp so the duration keeps advancing.
+// A viewer may follow after their first message, or Twitch may briefly be down.
 let cacheDay = '';
-const followAges = new Map<string, Promise<FollowAge | null>>();
+const followDates = new Map<string, { until: number; result: ReturnType<typeof getFollowInfo> }>();
+async function currentAge(username: string, userId?: string) {
+  const key = userId && /^\d+$/.test(userId) ? 'id:' + userId : 'login:' + username;
+  let cached = followDates.get(key);
+  if (!cached || cached.until <= Date.now()) {
+    cached = { until: Date.now() + 15 * 60_000, result: getFollowInfo(username, userId) };
+    followDates.set(key, cached);
+  }
+  const follow = await cached.result;
+  const age = follow && followAge(follow.followed_at);
+  if (!age) cached.until = Math.min(cached.until, Date.now() + 60_000);
+  return age;
+}
 const featured = new Map<string, Set<string>>();
 const arrivals = new Map<string, { show: number; at: number }>();
 
@@ -105,14 +117,11 @@ async function welcomeCard(entry: NonNullable<Awaited<ReturnType<typeof attend>>
 export async function automaticSpotlight(username: string, userId: string | undefined, scores: { chat: number; regulars: number }, firstTime = false, announce = true): Promise<Spotlight | null> {
   const day = transcriptDate();
   if (day !== cacheDay) {
-    followAges.clear();
+    followDates.clear();
     featured.clear();
     cacheDay = day;
   }
-  if (!followAges.has(username)) {
-    followAges.set(username, getFollowInfo(username, userId).then(follow => follow && followAge(follow.followed_at)));
-  }
-  const checked = followAges.get(username)!;
+  const checked = currentAge(username, userId);
   const entrance = await attend(username, firstTime, checked, announce);
   const age = await checked;
   const seen = featured.get(username) ?? new Set<string>();

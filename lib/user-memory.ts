@@ -208,10 +208,6 @@ export function formatProfileFacts(profile: UserMemoryProfile): string {
     `- Trivia wins logged: cannabis ${profile.triviaWins.cannabis ?? 0}, freaky ${profile.triviaWins.freaky ?? 0}, music90s ${profile.triviaWins.music90s ?? 0}`,
   ];
 
-  if (profile.followedAt) {
-    lines.push(`- Twitch follow: since ${profile.followedAt} (${formatFollowTenure(profile.followedAt)} ago)`);
-  }
-
   if (profile.recentToElroy.length) {
     lines.push('- Recent things they said to me:');
     for (const message of profile.recentToElroy) {
@@ -219,9 +215,10 @@ export function formatProfileFacts(profile: UserMemoryProfile): string {
     }
   }
 
-  if (profile.notes.length) {
+  const notes = profile.notes.filter(note => !note.startsWith('Followed the channel'));
+  if (notes.length) {
     lines.push('- Notes:');
-    for (const note of profile.notes) {
+    for (const note of notes) {
       lines.push(`  - ${note}`);
     }
   }
@@ -229,24 +226,18 @@ export function formatProfileFacts(profile: UserMemoryProfile): string {
   return lines.join('\n');
 }
 
-export function buildAboutMePrompt(profile: UserMemoryProfile, followTenure?: string): string {
-  const duration = followTenure ?? (profile.followedAt && formatFollowTenure(profile.followedAt));
-  const followLine = duration
-    ? `\nThank them for following the channel. Use this full duration exactly, without rounding it or confusing it with chat history: ${duration}.`
-    : '';
+export function buildAboutMePrompt(profile: UserMemoryProfile): string {
   return `A viewer named ${profile.displayName} (login: ${profile.login}) just used !aboutme in Twitch chat.
 
 Here is everything you currently know about them. Only reference facts from this list — do not invent details:
-${formatProfileFacts(profile)}${followLine}
+${formatProfileFacts(profile)}
+Leave out follow history. The bot adds verified Twitch follow time separately.
 
 Tell them what you remember in your Elroy OG voice — direct, crusty, playful, like you've been watching them in chat. If the file is thin, be honest you're still learning them but mention what you do have. Chat-only reply, 3-4 sentences, under 480 characters.`;
 }
 
-export function buildAboutMeUnknownPrompt(username: string, followTenure?: string): string {
-  const followLine = followTenure
-    ? ` Thank them for following the channel for ${followTenure}. Keep that exact duration even though your file is thin.`
-    : '';
-  return `A viewer named ${username} used !aboutme but you have almost no file on them yet.${followLine}
+export function buildAboutMeUnknownPrompt(username: string): string {
+  return `A viewer named ${username} used !aboutme but you have almost no file on them yet. Leave out follow history. The bot adds verified Twitch follow time separately.
 
 Tell them honestly you are still learning them — they should mention you, win trivia, sub, or run it up in chat so you can build a profile. Elroy OG voice, playful, 2-3 sentences, under 320 characters.`;
 }
