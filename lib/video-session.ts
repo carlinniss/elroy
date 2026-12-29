@@ -9,7 +9,8 @@ import { beginVideo, newVideos, scoreVideo, stopVideo, submissionError, videoCha
   type VideoChat, type VideoPanel, type VideoState } from './video-requests';
 import { youtubeVideoId } from './youtube-request';
 import { isOffensiveUsername } from './offensive-username';
-import type { VideoSignal } from './video-requests';
+import type { VideoReply, VideoSignal } from './video-requests';
+import { getBuildId } from './build-version';
 
 const key = 'elroy:video:state';
 const store = globalThis as typeof globalThis & { __videoWork?: Promise<void>; __videoState?: string };
@@ -88,6 +89,7 @@ export async function videoPanel(token: string, chat = false): Promise<VideoPane
   const songs = show && !chat && !v && s.queue.length ? await storedSongs() : undefined;
   const songBusy = Boolean(show && songs && songInProgress(songs, await fetchSpotifyNowPlaying(), show));
   return { token, songBusy, live: Boolean(show), connected: !!s.source && Date.now() - s.source.seen <= 6000,
+    sourceUpdate: !s.source?.build ? 'manual' : s.source.build === getBuildId() ? 'current' : 'pending',
     open: s.open, queue: s.queue, top: s.top.slice(0, 3), note: s.note,
     current: v && { item: v.item, run: v.run, playing: v.playing, waiting: !!v.waiting, stopping: !!v.stopping, fire: v.fire.length,
       trash: v.trash.length, skip: v.skip.length } };
@@ -173,14 +175,23 @@ export async function videoWatchdog() {
   if ((await readVideos()).current) await change(s => checkRun(s, Date.now()));
 }
 
-export type Heartbeat = { source: string; run?: string; event?: 'playing' | 'ended' | 'failed' | 'closed' };
-export function videoHeartbeat(input: Heartbeat) {
+export type Heartbeat = { source: string; run?: string; event?: 'playing' | 'ended' | 'failed' | 'closed';
+  build?: string; canReload?: boolean };
+export function videoHeartbeat(input: Heartbeat): Promise<VideoReply> {
   return change(async s => {
     const now = Date.now();
     await checkRun(s, now);
     if (s.source && input.source !== s.source.id && (s.current || now - s.source.seen <= 10000)) return null;
-    s.source = { id: input.source, seen: now };
+    const build = typeof input.build === 'string' && /^[a-z0-9._-]{1,64}$/i.test(input.build) ? input.build : undefined;
+    s.source = { id: input.source, seen: now, build };
     const v = s.current;
+    // A null playback signal can also mean a video is reserved behind Spotify.
+    // Decide inside the same lock as Play and release the old source before navigation.
+    const latest = getBuildId();
+    if (!v && !input.run && !input.event && input.canReload === true && build && latest !== 'dev' && build !== latest) {
+      s.source.seen = 0;
+      return { reload: latest };
+    }
     if (!v || v.waiting || v.source !== input.source) return null;
     if (input.run === v.run) {
       if (input.event === 'playing' && !v.stopping) v.playing = true;
@@ -191,7 +202,7 @@ export function videoHeartbeat(input: Heartbeat) {
       }
     }
     if (v.stopping) return { close: v.run };
-    const signal: VideoSignal = { run: v.run, id: v.item.id };
+    const signal: VideoSignal = { run: v.run, id: v.item.id, fire: v.fire.length, trash: v.trash.length };
     if (!isOffensiveUsername(v.item.user)) signal.requestedBy = v.item.user;
     return signal;
   });

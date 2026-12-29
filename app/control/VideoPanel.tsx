@@ -130,6 +130,10 @@ export function VideoPanel() {
         }}>{copied || 'Copy OBS source URL'}</button>
       </div>
       <p>Add the copied URL as a separate OBS Browser Source at 1280 × 720. Keep it active and visible. It stays transparent between videos.</p>
+      {data.connected && data.sourceUpdate === 'manual' &&
+        <p>Refresh the video browser source once in OBS between videos to enable automatic updates and live ratings.</p>}
+      {data.connected && data.sourceUpdate === 'pending' && <p>Video source update queued for the next break.</p>}
+      {data.connected && data.sourceUpdate === 'current' && <small>Video source up to date · Auto-refresh on</small>}
       <p>Preview privately on headphones, outside captured desktop audio. Keep this panel off stream. Preview is optional. Play waits for the current song request to finish.</p>
     </section>
     {offline && <p role="alert">Connection lost. Hide the video source in OBS if needed. Retrying…</p>}

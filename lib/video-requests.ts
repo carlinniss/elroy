@@ -16,14 +16,16 @@ export type VideoRun = {
 };
 export type VideoState = {
   open: boolean; sequence: number; queue: VideoItem[]; top: VideoScore[];
-  source?: { id: string; seen: number }; current?: VideoRun; release?: { show: number; until: number; music: VideoRun['music'] }; note?: string;
+  source?: { id: string; seen: number; build?: string }; current?: VideoRun; release?: { show: number; until: number; music: VideoRun['music'] }; note?: string;
 };
 export type VideoPanel = {
+  sourceUpdate?: 'manual' | 'pending' | 'current';
   open: boolean; live: boolean; connected: boolean; songBusy: boolean; token: string; note?: string;
   queue: VideoItem[]; top: VideoScore[];
   current?: { item: VideoItem; run: string; playing: boolean; waiting: boolean; stopping: boolean; fire: number; trash: number; skip: number };
 };
-export type VideoSignal = { run: string; id: string; requestedBy?: string };
+export type VideoSignal = { run: string; id: string; requestedBy?: string; fire: number; trash: number };
+export type VideoReply = VideoSignal | { close: string } | { reload: string } | null;
 export const newVideos = (): VideoState => ({ open: false, sequence: 0, queue: [], top: [] });
 
 export function validDuration(seconds: unknown): seconds is number {

@@ -25,6 +25,8 @@ const chat = async (command:string, arg = '', username = 'alice', mod = false) =
   (await (await post({action:'chat', command, arg, username, mod})).json()).message;
 const beat = async (event?:string, run?:string, client=source) =>
   (await post({action:'heartbeat', event, run, source:client},(await panel()).token)).json();
+const idle = async (build:string, client=source) =>
+  (await post({action:'heartbeat',source:client,build,canReload:true},(await panel()).token)).json();
 const play = () => post({action:'play',number:1,id});
 const transport = vi.mocked(spotifyUserFetch);
 const player = vi.mocked(fetchSpotifyNowPlaying);
@@ -118,12 +120,44 @@ describe('video requests', () => {
     expect(await beat()).toBeNull();
     expect((await post({action:'play',number:2,id:id2})).ok).toBe(true);
     const selected = await beat();
-    expect(selected).toEqual({run:expect.any(String),id:id2,requestedBy:'bob'});
+    expect(selected).toEqual({run:expect.any(String),id:id2,requestedBy:'bob',fire:0,trash:0});
     expect(await beat('playing',selected.run)).toEqual(selected);
     expect(await beat('ended',selected.run)).toBeNull();
     expect(await beat()).toBeNull();
     expect((await play()).ok).toBe(true);
-    expect(await beat()).toMatchObject({id,requestedBy:'alice'});
+    expect(await beat()).toMatchObject({id,requestedBy:'alice',fire:0,trash:0});
+  });
+  it('sends live tallies for one rating per viewer and resets them on the next pick', async () => {
+    const run = await start();
+    await chat('vr',link+id2,'bob');
+    await chat('fire','','sam');
+    await chat('fire','','sam');
+    await chat('trash','','taylor');
+    expect(await beat('playing',run)).toEqual({id,run,requestedBy:'alice',fire:1,trash:1});
+    await chat('trash','','sam');
+    expect(await beat('playing',run)).toMatchObject({run,fire:0,trash:2});
+    expect(await beat('ended',run)).toBeNull();
+    expect((await post({action:'play',number:2,id:id2})).ok).toBe(true);
+    expect(await beat()).toMatchObject({id:id2,requestedBy:'bob',fire:0,trash:0});
+  });
+  it('updates only between videos and immediately accepts the reloaded source', async () => {
+    vi.stubEnv('NEXT_PUBLIC_BUILD_ID','newbuild');
+    await pending();
+    expect(await beat()).toBeNull();
+    expect((await panel()).sourceUpdate).toBe('manual');
+    expect(await idle('newbuild')).toBeNull();
+    expect((await panel()).sourceUpdate).toBe('current');
+    expect((await play()).ok).toBe(true);
+    const selected = await idle('oldbuild');
+    expect(selected.id).toBe(id);
+    expect((await panel()).sourceUpdate).toBe('pending');
+    await beat('playing',selected.run);
+    expect(await idle('oldbuild')).toEqual(selected);
+    expect(await beat('ended',selected.run)).toBeNull();
+    expect(await idle('oldbuild')).toEqual({reload:'newbuild'});
+    expect((await panel()).connected).toBe(false);
+    expect(await idle('newbuild',source.replace('1','2'))).toBeNull();
+    expect(await panel()).toMatchObject({connected:true,sourceUpdate:'current'});
   });
   it('gives one queue vote and one rating per voter, counts three unique skips and never auto-advances', async () => {
     await pending();
@@ -265,6 +299,9 @@ describe('Spotify and YouTube turns', () => {
     expect((await panel()).songBusy).toBe(true);
     expect((await play()).ok).toBe(true);
     expect((await panel()).current.waiting).toBe(true);
+    vi.stubEnv('NEXT_PUBLIC_BUILD_ID','newbuild');
+    expect(await idle('oldbuild')).toBeNull();
+    expect(await panel()).toMatchObject({connected:true,current:{waiting:true}});
     await chat('vr',link+id2,'bob');
     expect((await panel()).queue[0].id).toBe(id2);
     await advanceSongRequests();
