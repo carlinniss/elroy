@@ -5,6 +5,8 @@ import type { SpotifyNowPlayingSnapshot, SpotifyTrackSnapshot } from '@/lib/spot
 type Song = Pick<SongRequest, 'name' | 'artists' | 'trackId'>;
 export type Play = Song & { at: number; show: number };
 export type Lineup = {
+  /** Start a request directly over personal playback, reserving each viewer's full turn. */
+  direct?: boolean;
   /** Missing in older saved queues. Only an explicit opt-out allows consecutive requests. */
   rotation?: boolean;
   /** Host-selected track Spotify returns to at zero after standalone playback ends. */
@@ -81,6 +83,16 @@ export function playlistTurn(state: SongRequestState, playback?: SpotifyNowPlayi
 }
 export function waitLabel(state: SongRequestState, song: SongRequest, playback?: SpotifyNowPlayingSnapshot | null, line?: SpotifyLine | null) {
   const track = playback?.track;
+  if (state.direct) {
+    if (!state.enabled || state.held) return 'on hold';
+    if (!playback?.deviceId || (state.pinnedDevice && state.pinnedDevice !== playback.deviceId)) return 'waiting for stream device';
+    if (state.pushed === song) return 'confirming playback';
+    if (state.pushed || state.queue[0] !== song) return 'in line';
+    if (!readyToSend(state, song)) return 'waiting for cooldown';
+    if (track && state.playing && sameSong(state.playing, fromTrack(track))) return 'after current request';
+    if (!playback.playing && track?.progressMs) return 'Spotify paused';
+    return 'up next';
+  }
   if (!playback?.playing || !track || track.progressMs == null || !playback.deviceId ||
       (state.pinnedDevice && playback.deviceId !== state.pinnedDevice)) return 'waiting for stream music';
   let ms = Math.max(0, track.durationMs - track.progressMs);
@@ -125,7 +137,8 @@ export function manageLineup(state: SongRequestState, command: string) {
   if (action === 'rotation') {
     if (rest.length || (arg !== 'on' && arg !== 'off')) return fail('Use !sr rotation on or !sr rotation off.');
     state.rotation = arg === 'on';
-    return ok(state.rotation ? 'Rotation ON · one playlist song between requests.' : 'Rotation OFF · requests can play back to back.');
+    state.direct = !state.rotation;
+    return ok(state.rotation ? 'Rotation ON · one playlist song between requests.' : 'Rotation OFF · requests take priority over personal music.');
   }
   if (action === 'limit' || action === 'max') {
     const max = action === 'limit' ? 20 : 60;

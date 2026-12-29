@@ -46,6 +46,7 @@
       playerVars:{ origin: location.origin, playsinline:1, rel:0, controls:preview ? 1 : 0, disablekb:preview ? 0 : 1 },
       events:{
         onReady(e) {
+          if (e.target.getDuration() > 300) return report('long');
           if (preview) e.target.mute();
           e.target.playVideo();
         },

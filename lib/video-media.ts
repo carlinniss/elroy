@@ -14,18 +14,20 @@ export async function videoMetadata(id: string) {
     if (!res.ok) return null;
     const data = await res.json();
     const entry = data.items?.[0];
+    let seconds: number | undefined;
     if (key) {
       const details = entry?.contentDetails;
       const duration = /^PT(?:(\d+)M)?(?:(\d+)S)?$/.exec(details?.duration);
       if (entry?.id !== id || entry.status?.embeddable !== true || entry.status?.uploadStatus !== 'processed' ||
         entry.snippet?.liveBroadcastContent !== 'none' || details?.contentRating?.ytRating === 'ytAgeRestricted' ||
         !duration || !validDuration(Number(duration[1] || 0)*60 + Number(duration[2] || 0))) return null;
+      seconds = Number(duration[1] || 0)*60 + Number(duration[2] || 0);
     }
     const clean = (value: unknown) => typeof value === 'string'
       ? value.replace(/[\p{C}@]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) : '';
     const title = clean(key ? entry.snippet.title : data.title);
     const author = clean(key ? entry.snippet.channelTitle : data.author_name);
-    return title && author ? { title, author } : null;
+    return title && author ? { title, author, seconds } : null;
   } catch { return null; }
 }
 
@@ -34,8 +36,7 @@ async function transport(action: 'play' | 'pause', device: string) {
     { method: 'PUT', signal: AbortSignal.timeout(4000) }))?.ok;
 }
 
-export async function pauseForVideo(): Promise<VideoRun['music']> {
-  const p = await fetchSpotifyNowPlaying(true);
+export async function pauseForVideo(p: Awaited<ReturnType<typeof fetchSpotifyNowPlaying>>): Promise<VideoRun['music']> {
   if (p.reason === 'api_error' || p.reason === 'auth_expired') throw Error('Check Spotify before playing.');
   if (!p.playing) return;
   if (!p.deviceId || !p.track || p.track.progressMs == null || !await transport('pause', p.deviceId)) {

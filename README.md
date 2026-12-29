@@ -185,6 +185,8 @@ Example: `!p3bet straight 420 50` · `!p4bet box 1234 25`
 
 Viewers can request a track with `!sr song by artist` or paste a Spotify track link after `!sr`. If several recordings match, the requester has two minutes to reply with just the offered number (`1`, `2`, or `3`). The full `!sr pick 1` command also works. Use `!queue` to see what is playing, what Elroy has already sent to Spotify, and whose turn is coming up.
 
+With requests enabled, personal playback continues until an eligible request arrives. Elroy starts that request immediately on the active stream device. The next request waits for a playing request or video. A manual pause mid-song stays paused. `!sr rotation on` restores the optional playlist rotation. `!sr rotation off` returns to immediate request priority.
+
 The host or a mod can type `!sr off` to close viewer requests, pause handoffs and stop skip voting together. `!sr on` restores all three, including after a manual hold. Waiting songs keep their place. Anything already sent to Spotify stays in its queue.
 
 Use `!sr break 15` for a 15-minute pause. The host or a mod can choose 1–180 minutes. The previous settings return automatically unless you override the timer with `!sr on` or `!sr off`. Anyone can check `!sr status` for the countdown, queue and voting state. The host can use `!sr protect` to block skip votes until the song changes.
@@ -205,7 +207,7 @@ Use `!elroygoal` to see the crew’s progress. The first chat appearance, each r
 
 `!elroyweekly` shows the rotating challenge and your progress. It changes on Monday in the channel timezone. Earned titles stay in `!elroyrecords titles`. Check `!elroyhall` for lifetime honors. Use `!elroyrival @viewer` to compare shared rounds. A trivia winner beats each other player who used `!answer`. Casino rounds compare net chips after adding up all bets for each player.
 
-During live playback, vote with `!sucks` or `!keep`. Three distinct skip votes and at least two-thirds support advance Spotify. The latest vote per viewer counts. This includes host selections. Use `!sr hold` to pause voting and handoffs, then `!sr resume` to restore them. Voting closes in the final six seconds of a song.
+During live playback, vote with `!sucks` or `!keep`. Three distinct skip votes and at least two-thirds support advance Spotify. The latest vote per viewer counts. Voting only applies to confirmed viewer requests. Use `!sr hold` to pause voting and handoffs, then `!sr resume` to restore them. Voting closes in the final six seconds of a song.
 
 Optional remarks, welcomes and reminders share a four-minute gap and pause during active games. Elroy uses the existing greeting or an entrance card for occasional highlights from a returning viewer’s previous visit.
 
@@ -279,11 +281,11 @@ Chat: `!np`, `!nowplaying`, or `!song` for an on-demand take.
 1. In the private control panel, go to **Videos → Copy OBS source URL**. Add that URL to a separate, visible OBS Browser Source at 1280 × 720. Keep the existing Elroy overlay running. The video source stays transparent between picks. Keep its URL private.
 2. Open submissions in the panel or with `!vr on`. They start closed. The host and mods can use `!vr off` to close intake while retaining the queue. Invitations share the normal chat pacing.
 3. Viewers send `!vr <YouTube link>` in Twitch chat while live. The link itself is public. Each viewer can have one waiting video and can withdraw it with `!vrremove`. A bare YouTube link still follows the existing Spotify request rules.
-4. **Preview privately** starts muted. Keep the panel and any preview audio outside the OBS capture. A playable preview of up to five minutes unlocks **Approve**. Reject anything you haven't cleared for your stream. The VPS can use YouTube oEmbed with no key. An optional server-only `YOUTUBE_DATA_API_KEY` enables extra submission checks for duration, age restrictions, live broadcasts and embedding. Without it, some ineligible submissions can reach private review.
-5. Viewers can see approved picks with `!vrqueue` and move their vote with `!vrvote 2`. The number is the submission ID. Votes sort the list. Only **Play on stream** in the private panel starts a video. The stream and video source must both be active.
+4. **Preview privately** is optional and starts muted. Keep the panel and preview audio outside the OBS capture. The optional server-only `YOUTUBE_DATA_API_KEY` lets Elroy screen duration, age restrictions, live broadcasts and embedding before listing. With oEmbed alone, some restrictions and the duration can only be checked when the player loads.
+5. `!vrqueue` lists requests immediately. `!vrvote 2` moves a vote to submission #2. Votes only sort the list. The host must click **Play on stream** for each video. **Play after song** reserves that exact video until the current song request finishes. Cancel the selection to return it to the queue. Both the stream and video source must be active.
 6. Rate with `!fire` or `!trash`. Three distinct `!vskip` votes or **Stop video** ends the pick. No next video starts automatically. `!vrtop` credits the submitters of the highest net-rated videos.
 
-Elroy holds song handoffs and pauses active Spotify playback for the video. After the player clears, it attempts to resume only the track and device it paused, provided the position still matches. A failed start returns the video for review. If OBS loses its connection, the source clears and the listener checks for recovery.
+Elroy holds song handoffs and pauses active Spotify playback for the video. After the player clears, waiting songs have priority. Otherwise Elroy resumes only the personal track and device it paused, provided the position still matches. A failed start returns the video to the queue. If OBS loses its connection, the source clears and the listener checks for recovery.
 
 ## OBS setup
 

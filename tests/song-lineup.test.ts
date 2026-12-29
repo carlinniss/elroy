@@ -40,7 +40,7 @@ beforeEach(async () => {
   vi.mocked(fetchStreamViaHelix).mockResolvedValue({ status: 'live', source: 'twitch', viewer_count: 3 });
   show = clock - 20 * 60000;
   await syncShow(true, show, false);
-  Object.assign(globalThis, { __elroySongRequests: emptySongRequestState() });
+  Object.assign(globalThis, { __elroySongRequests: { ...emptySongRequestState(), direct:false, rotation:true } });
   invalidateLine();
   queue = [];
   posts = [];
@@ -198,7 +198,7 @@ describe('playlist rotation and repeat', () => {
     expect(posts).toHaveLength(1);
   });
 
-  it('alternates by default across reloads, including the playlist turn in both wait estimates', async () => {
+  it('preserves explicit playlist rotation across reloads, including both wait estimates', async () => {
     queue = [track('playlist', 'playlist', 'Host')];
     await request();
     await advanceSongRequests(current);
@@ -209,7 +209,6 @@ describe('playlist rotation and repeat', () => {
     expect((await request('two', 'nextdj')).messages[0]).toContain('~4 min');
     const globals = globalThis as typeof globalThis & { __elroySongRequests: ReturnType<typeof emptySongRequestState> };
     const saved = JSON.parse(JSON.stringify(globals.__elroySongRequests));
-    delete saved.rotation;
     globals.__elroySongRequests = saved;
     await advanceSongRequests(current);
     expect(posts).toHaveLength(1);
@@ -233,7 +232,8 @@ describe('playlist rotation and repeat', () => {
     expect((await manage('rotation maybe')).ok).toBe(false);
     expect((await manage('rotation off')).ok).toBe(true);
     await advanceSongRequests(current);
-    expect(posts).toHaveLength(1);
+    expect(posts).toHaveLength(0);
+    expect((await act({action:'status',username:'host'})).messages[0]).toContain('request priority');
     expect((await manage('rotation on')).ok).toBe(true);
   });
   it.each(['track', 'context'] as const)('clears %s repeat once and waits for confirmation', async mode => {

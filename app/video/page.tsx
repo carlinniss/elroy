@@ -52,7 +52,7 @@ export default function VideoSource() {
           frame = document.createElement('iframe');
           frame.allow = 'autoplay; encrypted-media';
           frame.referrerPolicy = 'origin';
-          frame.title = 'Approved YouTube video';
+          frame.title = 'Host-selected YouTube video';
           frame.style.cssText = 'display:block;width:100vw;height:100vh;border:0';
           frame.src = '/elroy-video.html?id=' + next.id;
           host.current?.appendChild(frame);

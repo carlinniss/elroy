@@ -3,25 +3,25 @@ import { youtubeVideoId } from './youtube-request';
 
 export const VIDEO_LIMIT = 300;
 export const SKIP_VOTES = 3;
-export const VIDEO_INVITE = '🎬 Got a video for the stream? Type !vr and a YouTube link (5 min max). The host previews every pick. !vrqueue shows approved videos.';
+export const VIDEO_INVITE = '🎬 Got a video for the stream? Type !vr and a YouTube link (5 min max). See !vrqueue and vote with !vrvote 2. The host picks what plays.';
 export type VideoItem = {
   number: number; id: string; title: string; author: string; user: string;
-  seconds?: number; approved: boolean; votes: string[];
+  seconds?: number; votes: string[];
 };
 export type VideoScore = Pick<VideoItem, 'title' | 'user' | 'id'> & { fire: number; trash: number };
 export type VideoRun = {
-  item: VideoItem; run: string; source: string; show: number; started: number; playing: boolean;
+  item: VideoItem; run: string; source: string; show: number; started: number; playing: boolean; waiting?: boolean;
   skip: string[]; fire: string[]; trash: string[]; stopping?: number; reason?: string;
   music?: { device: string; track: string; position: number };
 };
 export type VideoState = {
   open: boolean; sequence: number; queue: VideoItem[]; top: VideoScore[];
-  source?: { id: string; seen: number }; current?: VideoRun; note?: string;
+  source?: { id: string; seen: number }; current?: VideoRun; release?: { show: number; until: number; music: VideoRun['music'] }; note?: string;
 };
 export type VideoPanel = {
-  open: boolean; live: boolean; connected: boolean; token: string; note?: string;
+  open: boolean; live: boolean; connected: boolean; songBusy: boolean; token: string; note?: string;
   queue: VideoItem[]; top: VideoScore[];
-  current?: { item: VideoItem; run: string; playing: boolean; stopping: boolean; fire: number; trash: number; skip: number };
+  current?: { item: VideoItem; run: string; playing: boolean; waiting: boolean; stopping: boolean; fire: number; trash: number; skip: number };
 };
 export type VideoSignal = { run: string; id: string };
 export const newVideos = (): VideoState => ({ open: false, sequence: 0, queue: [], top: [] });
@@ -30,20 +30,8 @@ export function validDuration(seconds: unknown): seconds is number {
   return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 && seconds <= VIDEO_LIMIT;
 }
 
-export function reviewVideo(s: VideoState, number: number, id: string, action: 'approve' | 'reject', seconds?: number) {
-  const item = s.queue.find(q => q.number === number && q.id === id);
-  if (!item) throw Error('That submission is no longer waiting.');
-  if (action === 'reject') {
-    s.queue = s.queue.filter(q => q !== item);
-    return;
-  }
-  if (!validDuration(seconds)) throw Error('Preview a playable video of five minutes or less first.');
-  item.seconds = seconds;
-  item.approved = true;
-}
-
-export function approvedVideos(s: Pick<VideoState, 'queue'>) {
-  return s.queue.filter(q => q.approved).sort((a,b) => b.votes.length - a.votes.length || a.number - b.number);
+export function orderedVideos(s: Pick<VideoState, 'queue'>) {
+  return [...s.queue].sort((a,b) => b.votes.length - a.votes.length || a.number - b.number);
 }
 
 export function beginVideo(s: VideoState, number: number, id: string, show: number | null, run: string, now: number) {
@@ -51,7 +39,7 @@ export function beginVideo(s: VideoState, number: number, id: string, show: numb
   if (!show) throw Error('Playback is available during a live stream.');
   if (!s.source || now - s.source.seen > 6000) throw Error('Connect the OBS video source first.');
   const item = s.queue.find(q => q.number === number && q.id === id);
-  if (!item?.approved || !validDuration(item.seconds)) throw Error('Approve this exact submission before playing it.');
+  if (!item || (item.seconds !== undefined && !validDuration(item.seconds))) throw Error('That submission is no longer playable.');
   s.queue = s.queue.filter(q => q !== item);
   s.current = { item, run, source: s.source.id, show, started: now, playing: false, skip: [], fire: [], trash: [] };
   s.note = undefined;
@@ -77,12 +65,12 @@ export function submissionError(s: VideoState, user: string, id: string | null) 
   if (!id) return 'Try !vr followed by one YouTube video link (5 min max).';
   if (s.current?.item.user === user && !s.current.playing) return 'Your video is starting.';
   if (s.queue.some(q => q.user === user)) return 'You have a video waiting. Use !vrremove to change it.';
-  if (s.queue.length >= 50) return 'The review queue is full. Try again later.';
+  if (s.queue.length >= 50) return 'The video queue is full. Try again later.';
   if (s.current?.item.id === id || s.queue.some(q => q.id === id)) return 'That video is already in the mix.';
 }
 
 export type VideoChat = { command: string; arg: string; username: string; mod: boolean };
-export async function videoChat(s: VideoState, input: VideoChat, lookup: (id: string) => Promise<{ title: string; author: string } | null>) {
+export async function videoChat(s: VideoState, input: VideoChat, lookup: (id: string) => Promise<{ title: string; author: string; seconds?: number } | null>) {
   const { command, arg, mod } = input;
   const user = input.username.toLowerCase();
   if (!/^[a-z0-9_]{1,25}$/.test(user) || isRankingBot(user)) return;
@@ -90,7 +78,7 @@ export async function videoChat(s: VideoState, input: VideoChat, lookup: (id: st
   if (command === 'vr' && /^(on|off)$/i.test(arg)) {
     if (!mod || s.open === (arg.toLowerCase() === 'on')) return;
     s.open = !s.open;
-    return s.open ? VIDEO_INVITE : 'Video submissions closed. The review queue is saved.';
+    return s.open ? VIDEO_INVITE : 'Video submissions closed. The video queue is saved.';
   }
   if (command === 'vr') {
     const id = youtubeVideoId(arg);
@@ -98,21 +86,27 @@ export async function videoChat(s: VideoState, input: VideoChat, lookup: (id: st
     if (error || !id) return reply(error || 'Invalid YouTube link.');
     const meta = await lookup(id);
     if (!meta) return reply('I couldn’t verify that video. Try a public YouTube video under 5 minutes that allows embedding.');
-    s.queue.push({ id, number: ++s.sequence, title: meta.title, author: meta.author, user, approved: false, votes: [] });
-    return reply('Video #' + s.sequence + ' sent for private review. !vrremove withdraws it.');
+    s.queue.push({ id, number: ++s.sequence, title: meta.title, author: meta.author, seconds: meta.seconds, user, votes: [] });
+    return reply('Video #' + s.sequence + ' added to !vrqueue. Only the host can play it. !vrremove withdraws it.');
   }
   if (command === 'vrremove') {
+    if (s.current?.waiting && s.current.item.user === user) {
+      const number = s.current.item.number;
+      delete s.current;
+      s.note = 'The viewer withdrew video #' + number + '.';
+      return reply('Removed video #' + number + '.');
+    }
     const item = s.queue.find(q => q.user === user);
     if (!item) return reply('You have no video waiting.');
     s.queue = s.queue.filter(q => q !== item);
     return reply('Removed video #' + item.number + '.');
   }
   if (command === 'vrqueue') {
-    const ordered = approvedVideos(s);
+    const ordered = orderedVideos(s);
     const page = Math.max(1, Math.min(Math.ceil(ordered.length / 3), Number.parseInt(arg, 10) || 1));
     const list = ordered.slice((page-1)*3, page*3).map(q => '#' + q.number + ' ' + q.title.slice(0,42) + ' @' + q.user + ' (' + q.votes.length + ')');
-    return list.length ? 'Approved • ' + list.join(' · ') + ' • !vrvote ' + ordered[0].number + ' to vote by number.' +
-      (ordered.length > page*3 ? ' More: !vrqueue ' + (page+1) : '') : 'No approved videos waiting yet.';
+    return list.length ? 'Video queue • ' + list.join(' · ') + ' • !vrvote ' + ordered[0].number + ' to vote by number.' +
+      (ordered.length > page*3 ? ' More: !vrqueue ' + (page+1) : '') : 'No videos waiting yet.';
   }
   if (command === 'vrtop') {
     const best = s.top.filter(x => !isRankingBot(x.user)).slice(0,3);
@@ -120,8 +114,8 @@ export async function videoChat(s: VideoState, input: VideoChat, lookup: (id: st
       : 'No video winners yet. Rate a playing video with !fire or !trash.';
   }
   if (command === 'vrvote') {
-    const item = approvedVideos(s).find(q => String(q.number) === arg.replace(/^#/, ''));
-    if (!item) return reply('Choose an approved number from !vrqueue.');
+    const item = orderedVideos(s).find(q => String(q.number) === arg.replace(/^#/, ''));
+    if (!item) return reply('Choose a video number from !vrqueue.');
     if (item.votes.includes(user)) return;
     for (const q of s.queue) q.votes = q.votes.filter(v => v !== user);
     item.votes.push(user);

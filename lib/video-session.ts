@@ -1,8 +1,11 @@
+import { fetchSpotifyNowPlaying, type SpotifyNowPlayingSnapshot } from './spotify';
+import { storedSongs, songInProgress } from './request-turn';
+import { readyToSend } from './song-lineup';
 import { randomUUID } from 'node:crypto';
 import { hasRedisStorage, redisCommand } from './redis-rest';
 import { activeShowStart } from './recognition';
 import { pauseForVideo, resumeAfterVideo, videoMetadata } from './video-media';
-import { beginVideo, newVideos, reviewVideo, scoreVideo, stopVideo, submissionError, videoChat,
+import { beginVideo, newVideos, scoreVideo, stopVideo, submissionError, videoChat,
   type VideoChat, type VideoPanel, type VideoState } from './video-requests';
 import { youtubeVideoId } from './youtube-request';
 
@@ -42,20 +45,54 @@ function change<T>(operation: (s: VideoState) => Promise<T>) {
 }
 
 export async function videoActive() {
-  return Boolean((await readVideos()).current);
+  const v = (await readVideos()).current;
+  return !!v && !v.waiting;
 }
 
-export async function videoPanel(token: string): Promise<VideoPanel> {
+async function startOrWait(s: VideoState) {
+  const v = s.current!;
+  const p = await fetchSpotifyNowPlaying(true);
+  if (songInProgress(await storedSongs(), p, v.show)) {
+    v.waiting = true;
+    return;
+  }
+  if (await activeShowStart() !== v.show) throw Error('Playback is available during a live stream.');
+  v.music = await pauseForVideo(p).catch(() => { throw Error('Could not pause Spotify. Check playback before trying again.'); });
+  delete s.release;
+  delete v.waiting;
+  v.started = Date.now();
+}
+
+// Called under the same queue lock as the host's Play click and song starts.
+export async function videoTurn(p: SpotifyNowPlayingSnapshot, show: number) {
+  const s = await readVideos();
+  if (s.current?.waiting && !songInProgress(await storedSongs(), p, show)) {
+    return change(async fresh => {
+      await checkRun(fresh, Date.now());
+      if (fresh.current?.waiting && fresh.current.show === show) await startOrWait(fresh);
+      return { active: !!fresh.current && !fresh.current.waiting, waiting: !!fresh.current?.waiting, released: false };
+    });
+  }
+  const r = s.release;
+  return { active: !!s.current && !s.current.waiting, waiting: !!s.current?.waiting,
+    released: !!(r?.music && r.show === show && r.until > Date.now() && r.music.device === p.deviceId &&
+      r.music.track === p.track?.id && p.track.progressMs != null && Math.abs(r.music.position - p.track.progressMs) <= 5000) };
+}
+
+export async function videoPanel(token: string, chat = false): Promise<VideoPanel> {
   const s = await readVideos();
   const v = s.current;
-  return { token, live: Boolean(await activeShowStart()), connected: !!s.source && Date.now() - s.source.seen <= 6000,
+  const show = await activeShowStart();
+  const songs = show && !chat && !v && s.queue.length ? await storedSongs() : undefined;
+  const songBusy = Boolean(show && songs && songInProgress(songs, await fetchSpotifyNowPlaying(), show));
+  return { token, songBusy, live: Boolean(show), connected: !!s.source && Date.now() - s.source.seen <= 6000,
     open: s.open, queue: s.queue, top: s.top.slice(0, 3), note: s.note,
-    current: v && { item: v.item, run: v.run, playing: v.playing, stopping: !!v.stopping, fire: v.fire.length,
+    current: v && { item: v.item, run: v.run, playing: v.playing, waiting: !!v.waiting, stopping: !!v.stopping, fire: v.fire.length,
       trash: v.trash.length, skip: v.skip.length } };
 }
 
-export type VideoControl = { action: 'open' | 'close' | 'approve' | 'reject' | 'play' | 'stop';
-  number?: number; id?: string; seconds?: number; run?: string };
+export type VideoControl = { action: 'open' | 'close' | 'reject' | 'play' | 'stop';
+  number?: number; id?: string; run?: string };
 
 export function controlVideo(input: VideoControl) {
   return change(async s => {
@@ -64,14 +101,13 @@ export function controlVideo(input: VideoControl) {
       s.open = action === 'open';
     } else if (action === 'stop') {
       if (!s.current || input.run !== s.current.run) throw Error('This video has already stopped.');
-      stopVideo(s.current, 'Stopped by host.');
-    } else if ((action === 'approve' || action === 'reject') && number && id) {
-      reviewVideo(s, number, id, action, input.seconds);
+      if (s.current.waiting) cancelWaiting(s, 'Video selection cancelled.');
+      else stopVideo(s.current, 'Stopped by host.');
+    } else if (action === 'reject' && number && id) {
+      s.queue = s.queue.filter(item => item.number !== number || item.id !== id);
     } else if (action === 'play' && number && id) {
       beginVideo(s, number, id, await activeShowStart(), randomUUID(), Date.now());
-      const v = s.current!;
-      v.music = await pauseForVideo().catch(() => { throw Error('Could not pause Spotify. Check playback before trying again.'); });
-      v.started = Date.now();
+      await startOrWait(s);
     } else throw Error('Unknown video control.');
   });
 }
@@ -88,17 +124,28 @@ export async function handleVideoChat(input: VideoChat) {
   });
 }
 
+function cancelWaiting(s: VideoState, reason: string) {
+  s.queue.unshift(s.current!.item);
+  delete s.current;
+  s.note = reason;
+}
+
 async function finish(s: VideoState) {
   const v = s.current!;
   scoreVideo(s, v);
   s.current = undefined;
   if (!v.playing) {
-    v.item.approved = false;
-    v.item.seconds = undefined;
-    v.item.votes = [];
     s.queue.unshift(v.item);
   }
-  s.note = (v.reason || 'Video finished.') + (v.playing ? '' : ' Returned for review.') + await resumeAfterVideo(v.music);
+  s.note = (v.reason || 'Video finished.') + (v.playing ? '' : ' Returned to queue.');
+  const songs = await storedSongs();
+  if (v.music && songs?.enabled && !songs.held && songs.direct !== false && !songs.pushed &&
+      (!songs.pinnedDevice || songs.pinnedDevice === v.music.device) && songs.queue.some(item => readyToSend(songs, item)) &&
+      await activeShowStart() === v.show) {
+    // Don't briefly restart the host's song before starting a waiting request.
+    s.release = { show: v.show, until: Date.now() + 90000, music: v.music };
+    s.note += ' Spotify requests next.';
+  } else s.note += await resumeAfterVideo(v.music);
 }
 
 // Ended/error is an acknowledgement that the iframe has already been removed.
@@ -106,6 +153,11 @@ async function finish(s: VideoState) {
 async function checkRun(s: VideoState, now: number) {
   const v = s.current;
   if (!v) return;
+  if (v.waiting) {
+    if (!s.source || s.source.id !== v.source || now - s.source.seen > 10000 || await activeShowStart() !== v.show)
+      cancelWaiting(s, 'Selection cancelled because the stream or video source disconnected.');
+    return;
+  }
   if (!s.source || s.source.id !== v.source || now - s.source.seen > 10000) {
     stopVideo(v, 'OBS disconnected.');
     return finish(s);
@@ -116,7 +168,7 @@ async function checkRun(s: VideoState, now: number) {
 }
 
 export async function videoWatchdog() {
-  if (await videoActive()) await change(s => checkRun(s, Date.now()));
+  if ((await readVideos()).current) await change(s => checkRun(s, Date.now()));
 }
 
 export type Heartbeat = { source: string; run?: string; event?: 'playing' | 'ended' | 'failed' | 'closed' };
@@ -127,7 +179,7 @@ export function videoHeartbeat(input: Heartbeat) {
     if (s.source && input.source !== s.source.id && (s.current || now - s.source.seen <= 10000)) return null;
     s.source = { id: input.source, seen: now };
     const v = s.current;
-    if (!v || v.source !== input.source) return null;
+    if (!v || v.waiting || v.source !== input.source) return null;
     if (input.run === v.run) {
       if (input.event === 'playing' && !v.stopping) v.playing = true;
       if (input.event === 'ended' || input.event === 'failed' || input.event === 'closed') {
