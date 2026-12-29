@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const error = url.searchParams.get('error');
   if (error) {
-    return htmlPage('Spotify denied', `<h1>Spotify connection cancelled</h1><p>${error}</p>`);
+    return htmlPage('Spotify denied', '<h1>Spotify connection cancelled</h1><p><a href="/control">Back to control panel</a></p>');
   }
 
   const state = url.searchParams.get('state');
@@ -37,8 +37,7 @@ export async function GET(request: Request) {
       <p>Keep the OBS browser source running and play music from Spotify on this account.</p>
       <p><a href="/control">Back to control panel</a></p>`,
     );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Token exchange failed';
-    return htmlPage('Connection failed', `<h1>Could not connect Spotify</h1><p>${message}</p>`);
+  } catch {
+    return htmlPage('Connection failed', '<h1>Could not connect Spotify</h1><p>Try again from the <a href="/control">control panel</a>.</p>');
   }
 }

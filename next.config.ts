@@ -1,6 +1,12 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  async headers() {
+    return [{ source: '/control/:path*', headers: [
+      { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+      { key: 'Referrer-Policy', value: 'no-referrer' },
+    ] }];
+  },
   // Self-contained server bundle for the Docker image (Vercel deploys work the same with it on).
   output: 'standalone',
   env: {

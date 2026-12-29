@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
-import { getControlSecret, isControlAuthorized } from '@/lib/control-auth';
+import { getControlSecret } from '@/lib/control-auth';
+import { isPanelAuthorized } from '@/lib/panel-auth';
 import { controlVideo, handleVideoChat, videoHeartbeat, videoPanel } from '@/lib/video-session';
 import { advanceSongRequests, withQueue } from '@/lib/song-requests';
 
@@ -14,7 +15,7 @@ function sourceToken() {
 }
 
 export async function GET(request: Request) {
-  if (!getControlSecret() || !isControlAuthorized(request)) return denied();
+  if (!getControlSecret() || !await isPanelAuthorized(request)) return denied();
   const chat = new URL(request.url).searchParams.has('chat');
   const panel = await videoPanel(sourceToken(), chat);
   if (chat) {
@@ -27,7 +28,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   if (!getControlSecret()) return denied();
   const player = request.headers.get('authorization') === 'Bearer ' + sourceToken();
-  if (!player && !isControlAuthorized(request)) return denied();
+  if (!player && !await isPanelAuthorized(request)) return denied();
   const data = await request.json().catch(() => null);
   if (!data || typeof data.action !== 'string') return invalid();
   try {

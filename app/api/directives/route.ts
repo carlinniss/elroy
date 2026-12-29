@@ -1,4 +1,4 @@
-import { isControlAuthorized } from '@/lib/control-auth';
+import { isPanelAuthorized } from '@/lib/panel-auth';
 import {
   ackPushDirective,
   addDirective,
@@ -12,7 +12,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  if (!isControlAuthorized(request)) {
+  if (!await isPanelAuthorized(request)) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -28,7 +28,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!isControlAuthorized(request)) {
+  if (!await isPanelAuthorized(request)) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -80,7 +80,7 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  if (!isControlAuthorized(request)) {
+  if (!await isPanelAuthorized(request)) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

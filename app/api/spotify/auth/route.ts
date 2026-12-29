@@ -1,7 +1,14 @@
 import { isControlAuthorized } from '@/lib/control-auth';
+import { hasPanelSession } from '@/lib/panel-auth';
 import { buildSpotifyAuthorizeUrl, spotifyConfigured } from '@/lib/spotify';
 
 export const dynamic = 'force-dynamic';
+
+export async function POST(request: Request) {
+  if (!await hasPanelSession(request)) return new Response(null, { status: 401 });
+  if (!spotifyConfigured()) return new Response(null, { status: 503 });
+  return Response.json({ url: buildSpotifyAuthorizeUrl() }, { headers: { 'Cache-Control': 'no-store' } });
+}
 
 export async function GET(request: Request) {
   if (!spotifyConfigured()) {

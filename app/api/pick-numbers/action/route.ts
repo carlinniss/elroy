@@ -1,10 +1,10 @@
 import { handlePickAction, type PickActionRequest } from '@/lib/pick-numbers';
-import { isControlAuthorized } from '@/lib/control-auth';
+import { isPanelAuthorized } from '@/lib/panel-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
-  if (!isControlAuthorized(request)) {
+  if (!await isPanelAuthorized(request)) {
     return Response.json({ ok: false, messages: [], error: 'Unauthorized' }, { status: 401 });
   }
 

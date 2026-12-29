@@ -253,8 +253,8 @@ During a stream, anyone can type `!elroybounty` to open the daily crew challenge
 
 ## Live prompt control (broadcaster)
 
-1. Set `ELROY_CONTROL_SECRET` in Vercel.
-2. Open **`/control/your-secret`** on your Elroy site (same secret as the overlay).
+1. Keep `ELROY_CONTROL_SECRET` configured on the server. The OBS overlay still uses its existing URL.
+2. On the stream PC double-click **Elroy Control** or run `scripts/open-control.ps1`. It uses the existing Elroy SSH key to open Videos with a one-use sign-in link that expires in 60 seconds. Bookmark **`/control`** in that browser. Browser access lasts 90 days or until **Setup → Sign out of this browser**. Redis and HTTPS are required.
 3. Keep the OBS browser source open — directives poll Redis every ~12s.
 
 | Mode | What it does |
@@ -269,7 +269,7 @@ During a stream, anyone can type `!elroybounty` to open the daily crew challenge
 
 1. Create a [Spotify Developer app](https://developer.spotify.com/dashboard) with redirect URI `https://your-site.vercel.app/api/spotify/callback`.
 2. Set `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, and optional `SPOTIFY_REDIRECT_URI`.
-3. On **`/control/your-secret`**, click **Connect Spotify account**.
+3. On **`/control`**, click **Connect Spotify account**.
 4. While live, Elroy polls every ~10s and comments when the track changes (smoke/sex ratings, hot takes).
 
 Chat: `!np`, `!nowplaying`, or `!song` for an on-demand take.

@@ -10,7 +10,7 @@ function duration(seconds?: number) {
   return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
 }
 
-export function VideoPanel({ secret }: { secret: string }) {
+export function VideoPanel() {
   const [data, setData] = useState<Panel>();
   const [review, setReview] = useState<number>();
   const [blocked, setBlocked] = useState<number>();
@@ -23,12 +23,12 @@ export function VideoPanel({ secret }: { secret: string }) {
   const revision = useRef(0);
   const request = useCallback(async (body?: VideoControl) => {
     const res = await fetch('/api/videos', { cache:'no-store', signal:AbortSignal.timeout(12000),
-      method:body ? 'POST' : 'GET', headers:{ Authorization:'Bearer ' + secret, 'Content-Type':'application/json' },
+      method:body ? 'POST' : 'GET', headers:{ 'X-Elroy-Panel':'1', 'Content-Type':'application/json' },
       body:body && JSON.stringify(body) });
     const result = await res.json().catch(() => null);
     if (!res.ok || !result) throw Error(result?.error || 'Unable to reach video controls.');
     return result;
-  }, [secret]);
+  }, []);
 
   const refresh = useCallback(async () => {
     const seq = ++revision.current;

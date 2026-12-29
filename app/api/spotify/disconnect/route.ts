@@ -1,10 +1,10 @@
-import { isControlAuthorized } from '@/lib/control-auth';
+import { isPanelAuthorized } from '@/lib/panel-auth';
 import { disconnectSpotify } from '@/lib/spotify';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
-  if (!isControlAuthorized(request)) {
+  if (!await isPanelAuthorized(request)) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

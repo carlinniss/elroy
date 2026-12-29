@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { DirectiveKind, LiveDirective } from '@/lib/live-directives';
 import type { BotControlsSnapshot } from '@/lib/bot-controls';
 import { BOT_COMMAND_SECTIONS } from '@/lib/bot-commands';
@@ -16,17 +16,28 @@ type DirectiveSnapshot = {
   push: LiveDirective[];
 };
 
-type AuthState = 'checking' | 'authorized' | 'missing' | 'unauthorized';
+type AuthState = 'checking' | 'authorized' | 'missing' | 'error';
 
 const CONTROL_PANEL_ACTOR = 'control-panel';
 
 const MOD_COMMAND_SECTION = BOT_COMMAND_SECTIONS.find((section) => section.id === 'mod');
 
-function authHeaders(secret: string) {
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${secret}`,
-  };
+const panelHeaders = { 'Content-Type': 'application/json', 'X-Elroy-Panel': '1' };
+
+async function openPanel(legacy?: string) {
+  const ticket = new URLSearchParams(window.location.hash.slice(1)).get('pair');
+  const previous = legacy?.trim() || sessionStorage.getItem(SECRET_STORAGE_KEY)?.trim();
+  if (ticket || legacy) window.history.replaceState(window.history.state, '', '/control');
+  sessionStorage.removeItem(SECRET_STORAGE_KEY);
+  const api = '/api/control/session';
+  if (ticket || previous) {
+    const headers = previous && !ticket ? { ...panelHeaders, Authorization: 'Bearer ' + previous } : panelHeaders;
+    const res = await fetch(api, { headers, method: 'POST', body: JSON.stringify({ ticket }) });
+    if (res.status >= 500) throw Error('Sign-in unavailable');
+  }
+  const check = await fetch(api, { headers: panelHeaders, cache: 'no-store' });
+  if (check.status >= 500) throw Error('Panel unavailable');
+  return { authorized: check.ok, videos: Boolean(ticket) };
 }
 
 function kindLabel(kind: DirectiveKind) {
@@ -37,13 +48,12 @@ function kindLabel(kind: DirectiveKind) {
 
 export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
   const [tab, setTab] = useState<TabId>('prompts');
-  const [secret, setSecret] = useState('');
-  const [savedSecret, setSavedSecret] = useState('');
+  const opening = useRef<ReturnType<typeof openPanel> | null>(null);
   const [authState, setAuthState] = useState<AuthState>('checking');
   const [text, setText] = useState('');
   const [kind, setKind] = useState<DirectiveKind>('sticky');
   const [directives, setDirectives] = useState<DirectiveSnapshot>({ sticky: [], next: [], push: [] });
-  const [status, setStatus] = useState('Enter your control secret to start.');
+  const [status, setStatus] = useState('Connecting…');
   const [busy, setBusy] = useState(false);
   const [spotifyStatus, setSpotifyStatus] = useState<{
     configured?: boolean;
@@ -54,64 +64,25 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
   const [pollTitle, setPollTitle] = useState('');
   const [pollChoices, setPollChoices] = useState(['', '']);
 
-  const verifySecret = useCallback(async (candidate: string) => {
-    const trimmed = candidate.trim();
-    if (!trimmed) return false;
-    try {
-      const res = await fetch('/api/control/verify', {
-        headers: authHeaders(trimmed),
-        cache: 'no-store',
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
-  }, []);
-
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      const fromUrl = initialSecret?.trim();
-      const stored = sessionStorage.getItem(SECRET_STORAGE_KEY)?.trim();
-      const resolved = fromUrl || stored || '';
-      if (!resolved) {
-        if (!cancelled) setAuthState('missing');
-        return;
-      }
-
-      if (!cancelled) {
-        setSecret(resolved);
-        setStatus(fromUrl ? 'Verifying secret from URL…' : 'Verifying saved secret…');
-      }
-
-      const ok = await verifySecret(resolved);
+    // A ticket is single use, including in React's development effect replay.
+    opening.current ??= openPanel(initialSecret);
+    opening.current.then(({ authorized, videos }) => {
       if (cancelled) return;
-
-      if (!ok) {
-        sessionStorage.removeItem(SECRET_STORAGE_KEY);
-        setSavedSecret('');
-        setAuthState('unauthorized');
-        setStatus('Wrong control secret.');
-        return;
-      }
-
-      sessionStorage.setItem(SECRET_STORAGE_KEY, resolved);
-      setSavedSecret(resolved);
-      setAuthState('authorized');
-      setStatus(fromUrl ? 'Secret verified from URL.' : 'Secret verified.');
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [initialSecret, verifySecret]);
+      if (videos) setTab('videos');
+      setAuthState(authorized ? 'authorized' : 'missing');
+    }).catch(() => { if (!cancelled) setAuthState('error'); });
+    return () => { cancelled = true; };
+  }, [initialSecret]);
 
   const refresh = useCallback(async () => {
     try {
       const res = await fetch(`/api/directives?t=${Date.now()}`, {
         cache: 'no-store',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
       });
+      if (res.status === 401) { setAuthState('missing'); return; }
       const data = await res.json() as DirectiveSnapshot & { error?: string };
       if (!res.ok) {
         setStatus(data.error || 'Failed to load directives');
@@ -126,7 +97,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     } catch {
       setStatus('Could not reach Elroy');
     }
-  }, [savedSecret]);
+  }, []);
 
   useEffect(() => {
     if (authState !== 'authorized') return;
@@ -139,14 +110,14 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     try {
       const res = await fetch(`/api/spotify/status?t=${Date.now()}`, {
         cache: 'no-store',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
       });
       if (!res.ok) return;
       setSpotifyStatus(await res.json());
     } catch {
       setSpotifyStatus(null);
     }
-  }, [savedSecret]);
+  }, []);
 
   useEffect(() => {
     if (authState !== 'authorized') return;
@@ -156,13 +127,12 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
   }, [authState, refreshSpotify]);
 
   const queueBotDisconnect = useCallback(async () => {
-    if (!savedSecret) return;
     if (!window.confirm('Disconnect Elroy from chat? (Same as !elroyoff)')) return;
     setBusy(true);
     try {
       const res = await fetch('/api/bot/controls', {
         method: 'POST',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
         body: JSON.stringify({ command: 'disconnect' }),
       });
       const data = await res.json() as BotControlsSnapshot & { error?: string };
@@ -176,15 +146,14 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     } finally {
       setBusy(false);
     }
-  }, [savedSecret]);
+  }, []);
 
   const createClip = useCallback(async () => {
-    if (!savedSecret) return;
     setBusy(true);
     try {
       const res = await fetch('/api/twitch/clip', {
         method: 'POST',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
       });
       const data = await res.json() as { ok?: boolean; url?: string; error?: string };
       if (!res.ok || !data.ok) {
@@ -197,10 +166,9 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     } finally {
       setBusy(false);
     }
-  }, [savedSecret]);
+  }, []);
 
   const createPoll = useCallback(async () => {
-    if (!savedSecret) return;
     const title = pollTitle.trim();
     const choices = pollChoices.map((choice) => choice.trim()).filter(Boolean);
     if (!title) {
@@ -215,7 +183,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     try {
       const res = await fetch('/api/twitch/poll', {
         method: 'POST',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
         body: JSON.stringify({ title, choices, duration: 90 }),
       });
       const data = await res.json() as { ok?: boolean; error?: string };
@@ -231,19 +199,18 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     } finally {
       setBusy(false);
     }
-  }, [pollChoices, pollTitle, savedSecret]);
+  }, [pollChoices, pollTitle]);
 
   const stopGameTable = useCallback(async (
     endpoint: string,
     body: Record<string, unknown>,
     label: string,
   ) => {
-    if (!savedSecret) return;
     setBusy(true);
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
         body: JSON.stringify(body),
       });
       const data = await res.json() as { ok?: boolean; messages?: string[]; error?: string };
@@ -258,15 +225,14 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     } finally {
       setBusy(false);
     }
-  }, [savedSecret]);
+  }, []);
 
   const disconnectSpotify = async () => {
-    if (!savedSecret) return;
     setBusy(true);
     try {
       const res = await fetch('/api/spotify/disconnect', {
         method: 'POST',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
       });
       if (!res.ok) {
         const data = await res.json() as { error?: string };
@@ -280,33 +246,28 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     }
   };
 
-  const saveSecret = async () => {
-    const trimmed = secret.trim();
-    if (!trimmed) return;
+  const signOut = async () => {
     setBusy(true);
-    setStatus('Verifying control secret…');
-    const ok = await verifySecret(trimmed);
-    if (!ok) {
-      sessionStorage.removeItem(SECRET_STORAGE_KEY);
-      setSavedSecret('');
-      setAuthState('unauthorized');
-      setStatus('Wrong control secret.');
-      setBusy(false);
-      return;
-    }
-    sessionStorage.setItem(SECRET_STORAGE_KEY, trimmed);
-    setSavedSecret(trimmed);
-    setAuthState('authorized');
-    setStatus('Secret verified and saved for this browser session.');
-    setBusy(false);
+    try {
+      const res = await fetch('/api/control/session', { method: 'DELETE', headers: panelHeaders });
+      if (!res.ok) throw Error();
+      window.location.replace('/control');
+    } catch { setStatus('Could not sign out. Please retry.'); }
+    finally { setBusy(false); }
+  };
+
+  const connectSpotify = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/spotify/auth', { method: 'POST', headers: panelHeaders });
+      if (!res.ok) throw Error();
+      const { url } = await res.json();
+      window.location.assign(url);
+    } catch { setStatus('Could not start Spotify sign-in.'); }
+    finally { setBusy(false); }
   };
 
   const addDirective = async () => {
-    if (!savedSecret) {
-      setStatus('Save your control secret first (Setup tab).');
-      setTab('setup');
-      return;
-    }
     const trimmed = text.trim();
     if (!trimmed) return;
 
@@ -314,7 +275,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
     try {
       const res = await fetch('/api/directives', {
         method: 'POST',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
         body: JSON.stringify({
           action: 'add',
           kind,
@@ -323,7 +284,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
       });
       const data = await res.json() as { error?: string };
       if (!res.ok) {
-        setStatus(data.error === 'Unauthorized' ? 'Wrong control secret.' : (data.error || 'Add failed'));
+        setStatus(data.error === 'Unauthorized' ? 'Please reopen Elroy Control.' : (data.error || 'Add failed'));
         return;
       }
       setText('');
@@ -337,12 +298,11 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
   };
 
   const removeDirective = async (itemKind: DirectiveKind, id: string) => {
-    if (!savedSecret) return;
     setBusy(true);
     try {
       const res = await fetch('/api/directives', {
         method: 'DELETE',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
         body: JSON.stringify({ kind: itemKind, id }),
       });
       if (!res.ok) {
@@ -357,12 +317,11 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
   };
 
   const clearKind = async (itemKind: DirectiveKind) => {
-    if (!savedSecret) return;
     setBusy(true);
     try {
       const res = await fetch('/api/directives', {
         method: 'POST',
-        headers: authHeaders(savedSecret),
+        headers: panelHeaders,
         body: JSON.stringify({ action: 'clear', kind: itemKind }),
       });
       if (!res.ok) {
@@ -394,33 +353,21 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
             <h1 style={titleStyle}>Control</h1>
           </div>
           <p style={statusPillStyle}>
-            {authState === 'checking' ? 'Checking access…' : authState === 'missing' ? 'Secret required' : 'Access denied'}
+            {authState === 'checking' ? 'Checking access…' : authState === 'missing' ? 'Signed out' : 'Connection error'}
           </p>
         </header>
 
-        <section style={panelStyle}>
-          <h2 style={headingStyle}>Admin access</h2>
+        {authState !== 'checking' && <section style={panelStyle}>
+          <h2 style={headingStyle}>Open Elroy Control</h2>
           <p style={hintStyle}>
-            Enter the control secret to unlock this page.
+            {authState === 'error' ? 'Could not reach the panel. Try again in a moment.' :
+              'Double-click Elroy Control on the stream PC desktop. It signs you in and opens Videos. This browser stays signed in for 90 days.'}
           </p>
           <div style={rowStyle}>
-            <input
-              type="password"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder="Control secret"
-              style={inputStyle}
-            />
-            <button
-              type="button"
-              onClick={() => { void saveSecret(); }}
-              disabled={busy || !secret.trim()}
-              style={buttonStyle}
-            >
-              Unlock
-            </button>
+            <button type="button" onClick={() => window.location.reload()} style={buttonStyle}>Try again</button>
+            <a style={{color:'#c4b5fd'}} href="/commands">Chat commands</a>
           </div>
-        </section>
+        </section>}
       </div>
     );
   }
@@ -435,11 +382,6 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
         <p style={statusPillStyle}>{status}</p>
       </header>
 
-      {!savedSecret && (
-        <div style={bannerStyle}>
-          Save your control secret under <strong>Setup</strong> before adding prompts or Spotify.
-        </div>
-      )}
 
       <nav style={tabRowStyle} aria-label="Control sections">
         {([
@@ -469,21 +411,9 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
 
       {tab === 'setup' && (
         <section style={panelStyle}>
-          <h2 style={headingStyle}>Access secret</h2>
-          <p style={hintStyle}>
-            Match <code style={codeStyle}>ELROY_CONTROL_SECRET</code> in Vercel to your bookmark
-            (e.g. <code style={codeStyle}>/control/dtl</code> → secret <code style={codeStyle}>dtl</code>).
-          </p>
-          <div style={rowStyle}>
-            <input
-              type="password"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder="Control secret"
-              style={inputStyle}
-            />
-            <button type="button" onClick={() => { void saveSecret(); }} style={buttonStyle}>Save</button>
-          </div>
+          <h2 style={headingStyle}>Browser access</h2>
+          <p style={hintStyle}>This browser stays signed in for 90 days. Use the Elroy Control desktop shortcut to sign in again.</p>
+          <button type="button" disabled={busy} onClick={() => void signOut()} style={buttonStyle}>Sign out of this browser</button>
 
           <h3 style={subheadingStyle}>While streaming</h3>
           <ul style={checklistStyle}>
@@ -564,7 +494,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
                       <button
                         type="button"
                         onClick={() => { void removeDirective(item.kind, item.id); }}
-                        disabled={busy || !savedSecret}
+                        disabled={busy}
                         style={ghostButtonStyle}
                       >
                         Remove
@@ -574,7 +504,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
                 ))}
               </ul>
             )}
-            {allItems.length > 0 && savedSecret && (
+            {allItems.length > 0 && (
               <div style={{ ...rowStyle, marginTop: '12px' }}>
                 {(['sticky', 'next', 'push'] as DirectiveKind[]).map((option) => (
                   <button
@@ -600,7 +530,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
             <p style={hintStyle}>Same as <code style={codeStyle}>!elroyoff</code> — disconnects the overlay bot.</p>
             <button
               type="button"
-              disabled={busy || !savedSecret}
+              disabled={busy}
               style={{ ...buttonStyle, borderColor: 'rgba(252, 165, 165, 0.55)', color: '#fecaca' }}
               onClick={() => { void queueBotDisconnect(); }}
             >
@@ -613,7 +543,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
             <div style={controlGridStyle}>
               <button
                 type="button"
-                disabled={busy || !savedSecret}
+                disabled={busy}
                 style={ghostButtonStyle}
                 onClick={() => { void createClip(); }}
               >
@@ -653,7 +583,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
               </button>
               <button
                 type="button"
-                disabled={busy || !savedSecret}
+                disabled={busy}
                 style={primaryButtonStyle}
                 onClick={() => { void createPoll(); }}
               >
@@ -668,7 +598,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
             <div style={rowStyle}>
               <button
                 type="button"
-                disabled={busy || !savedSecret}
+                disabled={busy}
                 style={ghostButtonStyle}
                 onClick={() => {
                   void stopGameTable('/api/blackjack/action', {
@@ -682,7 +612,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
               </button>
               <button
                 type="button"
-                disabled={busy || !savedSecret}
+                disabled={busy}
                 style={ghostButtonStyle}
                 onClick={() => {
                   void stopGameTable('/api/roulette/action', {
@@ -696,7 +626,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
               </button>
               <button
                 type="button"
-                disabled={busy || !savedSecret}
+                disabled={busy}
                 style={ghostButtonStyle}
                 onClick={() => {
                   void stopGameTable('/api/pick-numbers/action', {
@@ -711,7 +641,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
               </button>
               <button
                 type="button"
-                disabled={busy || !savedSecret}
+                disabled={busy}
                 style={ghostButtonStyle}
                 onClick={() => {
                   void stopGameTable('/api/pick-numbers/action', {
@@ -745,7 +675,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
         </>
       )}
 
-      {tab === 'videos' && savedSecret && <VideoPanel secret={savedSecret} />}
+      {tab === 'videos' && <VideoPanel />}
 
       {tab === 'spotify' && (
         <section style={panelStyle}>
@@ -784,7 +714,7 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
                 <button
                   type="button"
                   onClick={() => { void disconnectSpotify(); }}
-                  disabled={busy || !savedSecret}
+                  disabled={busy}
                   style={ghostButtonStyle}
                 >
                   Disconnect
@@ -794,23 +724,14 @@ export function ControlPanel({ initialSecret }: { initialSecret?: string }) {
           ) : spotifyStatus?.configured !== false ? (
             <button
               type="button"
-              disabled={!savedSecret}
+              disabled={busy}
               style={{ ...primaryButtonStyle, width: '100%' }}
-              onClick={() => {
-                if (!savedSecret) {
-                  setTab('setup');
-                  return;
-                }
-                window.location.href = `/api/spotify/auth?secret=${encodeURIComponent(savedSecret)}`;
-              }}
+              onClick={() => void connectSpotify()}
             >
               Connect Spotify
             </button>
           ) : null}
 
-          {!savedSecret && (
-            <p style={{ ...hintStyle, marginTop: '12px' }}>Save your secret on the Setup tab first.</p>
-          )}
 
           <details style={{ marginTop: '16px' }}>
             <summary style={summaryStyle}>Test without going live</summary>
@@ -869,16 +790,6 @@ const statusPillStyle: React.CSSProperties = {
   maxWidth: '48%',
   textAlign: 'right',
   lineHeight: 1.35,
-};
-
-const bannerStyle: React.CSSProperties = {
-  background: 'rgba(145, 70, 255, 0.2)',
-  border: '1px solid rgba(183, 148, 246, 0.45)',
-  borderRadius: '12px',
-  padding: '10px 14px',
-  marginBottom: '14px',
-  fontSize: '14px',
-  lineHeight: 1.45,
 };
 
 const tabRowStyle: React.CSSProperties = {
