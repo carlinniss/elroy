@@ -3,7 +3,7 @@ import { youtubeVideoId } from './youtube-request';
 
 export const VIDEO_LIMIT = 300;
 export const SKIP_VOTES = 3;
-export const VIDEO_INVITE = '🎬 Got a video for the stream? Type !vr and a YouTube link (5 min max). See !vrqueue and vote with !vrvote 2. The host picks what plays.';
+export const VIDEO_INVITE = '🎬 Type !vr and one YouTube link per message (5 min max). You can have 2 videos waiting. See !vrqueue and vote with !vrvote 2. The host picks what plays.';
 export type VideoItem = {
   number: number; id: string; title: string; author: string; user: string;
   seconds?: number; votes: string[];
@@ -62,11 +62,22 @@ export function scoreVideo(s: VideoState, v: VideoRun) {
   s.top = sorted.filter((row,i) => sorted.findIndex(other => other.id === row.id) === i).slice(0, 50);
 }
 
+function waitingVideos(s: VideoState, user: string) {
+  const mine = s.queue.filter(q => q.user === user);
+  // A reserved or loading video can return to the queue if playback fails.
+  if (s.current && !s.current.playing && s.current.item.user === user) mine.push(s.current.item);
+  return mine;
+}
+
+function removalChoices(items: VideoItem[]) {
+  return 'Use ' + items.map(item => '!vrremove ' + item.number).join(' or ') + ' to withdraw one.';
+}
+
 export function submissionError(s: VideoState, user: string, id: string | null) {
   if (!s.open) return 'Video requests are closed.';
   if (!id) return 'Try !vr followed by one YouTube video link (5 min max).';
-  if (s.current?.item.user === user && !s.current.playing) return 'Your video is starting.';
-  if (s.queue.some(q => q.user === user)) return 'You have a video waiting. Use !vrremove to change it.';
+  const waiting = waitingVideos(s, user.toLowerCase());
+  if (waiting.length >= 2) return 'You already have 2 videos waiting. ' + removalChoices(waiting);
   if (s.queue.length >= 50) return 'The video queue is full. Try again later.';
   if (s.current?.item.id === id || s.queue.some(q => q.id === id)) return 'That video is already in the mix.';
 }
@@ -89,18 +100,19 @@ export async function videoChat(s: VideoState, input: VideoChat, lookup: (id: st
     const meta = await lookup(id);
     if (!meta) return reply('I couldn’t verify that video. Try a public YouTube video under 5 minutes that allows embedding.');
     s.queue.push({ id, number: ++s.sequence, title: meta.title, author: meta.author, seconds: meta.seconds, user, votes: [] });
-    return reply('Video #' + s.sequence + ' added to !vrqueue. Only the host can play it. !vrremove withdraws it.');
+    return reply('Video #' + s.sequence + ' added to !vrqueue. Only the host can play it. !vrremove ' + s.sequence + ' withdraws it.');
   }
   if (command === 'vrremove') {
-    if (s.current?.waiting && s.current.item.user === user) {
-      const number = s.current.item.number;
+    const mine = waitingVideos(s, user);
+    if (!mine.length) return reply('You have no video waiting.');
+    if (!arg && mine.length > 1) return reply(removalChoices(mine));
+    const item = arg ? mine.find(q => String(q.number) === arg.replace(/^#/, '')) : mine[0];
+    if (!item) return reply(removalChoices(mine));
+    if (s.current?.item === item) {
+      if (!s.current.waiting) return reply('That video is already starting.');
       delete s.current;
-      s.note = 'The viewer withdrew video #' + number + '.';
-      return reply('Removed video #' + number + '.');
-    }
-    const item = s.queue.find(q => q.user === user);
-    if (!item) return reply('You have no video waiting.');
-    s.queue = s.queue.filter(q => q !== item);
+      s.note = 'The viewer withdrew video #' + item.number + '.';
+    } else s.queue = s.queue.filter(q => q !== item);
     return reply('Removed video #' + item.number + '.');
   }
   if (command === 'vrqueue') {

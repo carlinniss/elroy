@@ -15,6 +15,7 @@ vi.mock('@/lib/redis-rest', () => ({ hasRedisStorage:() => false }));
 const host = 'test-only';
 const id = 'abcdef12345';
 const id2 = 'abcdef12346';
+const id3 = 'abcdef12347';
 const link = 'https://youtu.be/';
 const source = '12345678-1234-1234-1234-123456789abc';
 const access = (token:string) => ({ Authorization:'Bearer ' + token, 'Content-Type':'application/json' });
@@ -87,7 +88,11 @@ describe('video requests', () => {
     expect(await chat('vr','https://youtube.com.fake/watch?v='+id)).toContain('one YouTube');
     expect(fetch).not.toHaveBeenCalled();
     expect(await chat('vr', link+id)).toContain('added to !vrqueue');
-    expect(await chat('vr', link+id2)).toContain('waiting');
+    expect(await chat('vr', link+id2)).toContain('added to !vrqueue');
+    expect(await chat('vr', link+id3)).toContain('2 videos waiting');
+    expect(await chat('vrremove')).toContain('!vrremove 1 or !vrremove 2');
+    expect((await panel()).queue).toHaveLength(2);
+    expect(await chat('vrremove','#2')).toContain('Removed video #2');
     expect(await chat('vr', link+id,'bob')).toContain('already');
     expect(await chat('vrqueue')).toContain('Private title');
     expect(await chat('vrvote','1')).toBeUndefined();
@@ -98,6 +103,21 @@ describe('video requests', () => {
     await chat('vrremove');
     expect((await panel()).queue).toHaveLength(0);
     expect((await play()).ok).toBe(false);
+  });
+  it('keeps two slots per viewer and frees a slot only when playback starts', async () => {
+    await pending();
+    await chat('vr',link+id2);
+    await beat();
+    await play();
+    expect(await chat('vr',link+id3)).toContain('2 videos waiting');
+    const {run} = await beat();
+    await beat('playing',run);
+    expect(await chat('vr',link+id3)).toContain('added');
+    expect(await chat('vr',link+'abcdef12348','bob')).toContain('added');
+    expect(await chat('vrremove','2','bob')).toContain('!vrremove 4');
+    expect(await chat('vrremove','3')).toContain('Removed video #3');
+    expect((await panel()).queue.map((q:any)=>q.number)).toEqual([2,4]);
+    expect((await panel()).current.playing).toBe(true);
   });
   it('never plays on submission, approval, votes, incorrect ID or stale controls', async () => {
     await pending();
@@ -327,6 +347,10 @@ describe('Spotify and YouTube turns', () => {
     player.mockResolvedValue(spotify(true,a));
     await pending(); await beat(); await play();
     const {run} = (await panel()).current;
+    expect(await chat('vr',link+id2)).toContain('added');
+    expect(await chat('vr',link+id3)).toContain('2 videos waiting');
+    expect(await chat('vrremove','2')).toContain('Removed video #2');
+    expect((await panel()).current.waiting).toBe(true);
     await post({action:'stop',run});
     await chat('vrvote','1');
     player.mockResolvedValue(spotify());
